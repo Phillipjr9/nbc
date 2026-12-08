@@ -35,6 +35,9 @@ import SearchDialog from "./components/SearchDialog";
 import { AdviceSection, HelpSection, Hero, PromoSection, ServicesSection } from "./components/Sections";
 import SupportPages from "./components/SupportPages";
 import { fetchProfileByEmail, fetchProfiles, profileFromRow, upsertProfile } from "./lib/profileSync";
+import { AdminProfileStore } from "./lib/adminProfileStore";
+import { readAdminProfiles, createAdminProfile, updateAdminProfile, deleteAdminProfile, updateOwnContact, transferOwnFunds, type VersionedProfile, type CustomerContactPatch, type InternalTransferRequest } from "./lib/authorizedProfileApi";
+import { readPendingTransfer, savePendingTransfer, clearConfirmedTransfer } from "./lib/pendingTransfer";
 import { subscribeToProfileChanges } from "./lib/profileRealtime";
 import { ensureProfileShape, isPersistableProfile } from "./lib/profileNormalize";
 import {
@@ -52,14 +55,13 @@ import {
   type SupportThreadState,
 } from "./lib/supportRemote";
 import { stableStringify } from "./lib/stableStringify";
-import { isSupabaseConfigured } from "./lib/supabase";
+import { isSupabaseConfigured, supabase } from "./lib/supabase";
 
 const STORAGE_PROFILES_KEY = "nbc_profiles_v1";
 const STORAGE_CUSTOM_KEY = "nbc_custom_profiles_v1";
 const STORAGE_SESSION_KEY = "nbc_active_session_v1";
 const STORAGE_COOKIE_CONSENT_KEY = "nbc_cookie_consent_v1";
 const STORAGE_SESSION_COOKIE_KEY = "nbc_active_session_cookie_v1";
-const STORAGE_ADMIN_AUTH_KEY = "nbc_admin_session_v1";
 const STORAGE_CONFIG_KEY = "nbc_bank_config_v1";
 const STORAGE_AUDIT_KEY = "nbc_audit_logs_v1";
 
@@ -545,6 +547,7 @@ export default function App() {
   }, []);
 
   const [activeProfileKey, setActiveProfileKey] = useState<string | null>(() => {
+    if (isSupabaseConfigured) return null; // storage alone is not authentication
     const persisted = loadStored<string | null>(STORAGE_SESSION_KEY, null);
     const cookieSession = readCookie(STORAGE_SESSION_COOKIE_KEY);
     return cookieSession ?? persisted ?? null;
@@ -554,28 +557,47 @@ export default function App() {
     const cookieConsentValue = readCookie(STORAGE_COOKIE_CONSENT_KEY);
     return localConsent ?? cookieConsentValue === "accepted";
   });
-  const [adminAuth, setAdminAuth] = useState<boolean>(() =>
-    loadStored<boolean>(STORAGE_ADMIN_AUTH_KEY, false)
-  );
+  // A browser-storage flag is not proof of an authenticated admin session.
+  const [adminAuth, setAdminAuth] = useState(false);
+  // Protected profile documents live only in memory, never in browser storage.
+  const [adminRows, setAdminRows] = useState<VersionedProfile[]>([]);
+  const [adminLoadStatus, setAdminLoadStatus] = useState<"loading" | "ready" | "error">("loading");
+  const adminStoreRef = useRef<AdminProfileStore | null>(null);
+  const [customerRow, setCustomerRow] = useState<VersionedProfile | null>(null);
+  const customerRowRef = useRef<VersionedProfile | null>(null);
+  const customerSavingRef = useRef(false);
+  const [pendingTransfer, setPendingTransfer] = useState<InternalTransferRequest | null>(null);
+  const [pendingTransferError, setPendingTransferError] = useState("");
   const [bankConfig, setBankConfig] = useState<GlobalBankConfig>(() =>
     loadStored(STORAGE_CONFIG_KEY, INITIAL_BANK_CONFIG)
   );
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
     loadStored(STORAGE_AUDIT_KEY, INITIAL_AUDIT)
   );
-  const [adminIdentity, setAdminIdentity] = useState<AdminIdentity | null>(() =>
-    loadStored<AdminIdentity | null>("nbc_admin_identity_v1", null)
-  );
+  const [adminIdentity, setAdminIdentity] = useState<AdminIdentity | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(() =>
     loadStored<ApprovalRequest[]>("nbc_approvals_v1", [])
   );
   const [impersonating, setImpersonating] = useState(false);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem("nbc_admin_identity_v1", JSON.stringify(adminIdentity));
-    } catch {}
-  }, [adminIdentity]);
+    if (!isSupabaseConfigured) return;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        adminStoreRef.current?.close();
+        adminStoreRef.current = null;
+        customerRowRef.current = null;
+        setCustomerRow(null);
+        setPendingTransfer(null);
+        setPendingTransferError("");
+        setActiveProfileKey(null);
+        setAdminAuth(false);
+        setAdminIdentity(null);
+        setImpersonating(false);
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, []);
 
   useEffect(() => {
     try {
@@ -643,14 +665,6 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_ADMIN_AUTH_KEY, JSON.stringify(adminAuth));
-    } catch {
-      // ignore
-    }
-  }, [adminAuth]);
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(bankConfig));
     } catch {
       // ignore
@@ -697,21 +711,24 @@ export default function App() {
   };
 
   useEffect(() => {
-    if ((route.kind === "admin-login" || route.kind === "admin") && !(adminAuth && adminIdentity)) {
-      navigate({ kind: "home" });
+    if (route.kind === "admin" && !(adminAuth && adminIdentity)) {
+      navigate({ kind: "admin-login" });
     }
   }, [route.kind, adminAuth, adminIdentity]);
 
   const activeProfile: BankUserProfile | null = useMemo(() => {
     if (!activeProfileKey) return null;
+    if (impersonating && adminAuth) return adminRows.find((row) => row.id === activeProfileKey)?.profile ?? null;
+    if (customerRow && customerRow.id === activeProfileKey) return customerRow.profile;
+    if (isSupabaseConfigured) return null;
     if (activeProfileKey === "personal" || activeProfileKey === "business" || activeProfileKey === "wealth") {
       return profiles[activeProfileKey];
     }
     return customProfiles.find((c) => c.email.toLowerCase() === activeProfileKey.toLowerCase()) ?? null;
-  }, [activeProfileKey, profiles, customProfiles]);
+  }, [activeProfileKey, profiles, customProfiles, impersonating, adminAuth, adminRows, customerRow]);
 
   useEffect(() => {
-    if (!activeProfile) return;
+    if (!activeProfile || impersonating || customerRow) return;
     // A profile that has not finished loading from the server (or a placeholder
     // session) must never be written back: `profile_data` is a full-document
     // write, so an empty object here destroys that client's ledger everywhere.
@@ -748,7 +765,7 @@ export default function App() {
     }, 300);
 
     return () => window.clearTimeout(timer);
-  }, [activeProfile]);
+  }, [activeProfile, impersonating, customerRow]);
 
   /**
    * The conversation's own heartbeat — the reason a reply no longer takes half a
@@ -768,6 +785,9 @@ export default function App() {
   useEffect(() => {
     if (!isSupabaseConfigured) return;
 
+    // The legacy support RPCs use direct table permissions. Do not mix their
+    // snapshots with versioned admin documents until migrated to the new API.
+    if (adminAuth) return;
     const deskIsOpen = route.kind === "admin" && adminAuth && Boolean(adminIdentity);
     const clientEmail = activeProfile?.email ?? "";
     if (!deskIsOpen && !clientEmail) return;
@@ -853,6 +873,7 @@ export default function App() {
   }, [activeProfile, route]);
 
   const allManagedUsers: ManagedUserEntry[] = useMemo(() => {
+    if (adminAuth) return adminRows.map((row) => ({ key: row.id, builtIn: false, profile: row.profile }));
     const builtIns: ManagedUserEntry[] = [
       { key: "personal", builtIn: true, profile: profiles.personal },
       { key: "business", builtIn: true, profile: profiles.business },
@@ -864,7 +885,7 @@ export default function App() {
       profile: cp,
     }));
     return [...customs, ...builtIns];
-  }, [profiles, customProfiles]);
+  }, [profiles, customProfiles, adminAuth, adminRows]);
 
   /**
    * Sends one Support action to the server.
@@ -950,6 +971,15 @@ export default function App() {
     logDetail?: string,
     severity: AuditLogEntry["severity"] = "info"
   ) => {
+    if (adminAuth) {
+      const store = adminStoreRef.current;
+      if (!store || adminLoadStatus !== "ready") {
+        return Promise.reject(new Error("Client records are not ready. Reload the directory."));
+      }
+      return store.update(key, updater).then(() => {
+        if (logAction && logDetail) appendAudit(logAction, logDetail, severity);
+      });
+    }
     const normalizeProfile = (profile: BankUserProfile): BankUserProfile =>
       ensureProfileShape({
         ...profile,
@@ -1004,6 +1034,7 @@ export default function App() {
           rememberServerProfile(next);
         } catch (error) {
           console.warn("Supabase profile upsert failed:", error);
+          window.alert("The profile change was not saved to the database. Refresh before making more changes.");
         }
       })();
     }
@@ -1085,6 +1116,10 @@ export default function App() {
   };
 
   const handleCreateProfile = (newProfile: BankUserProfile) => {
+    if (isSupabaseConfigured) {
+      window.alert("Online account creation is not connected yet. No profile was created.");
+      return;
+    }
     setCustomProfiles((prev) => {
       const filtered = prev.filter((p) => p.email.toLowerCase() !== newProfile.email.toLowerCase());
       return [newProfile, ...filtered];
@@ -1099,19 +1134,19 @@ export default function App() {
     openDashboardForProfile(newProfile);
   };
 
-  const handleAdminCreateUser = (newProfile: BankUserProfile) => {
-    setCustomProfiles((prev) => {
-      const filtered = prev.filter((p) => p.email.toLowerCase() !== newProfile.email.toLowerCase());
-      return [newProfile, ...filtered];
-    });
+  const handleAdminCreateUser = async (newProfile: BankUserProfile) => {
+    const store = adminStoreRef.current;
+    if (!store || adminLoadStatus !== "ready") throw new Error("Client directory is not ready.");
+    await store.create(newProfile);
     appendAudit("USER_PROVISIONED", `Provisioned ${newProfile.roleLabel} client "${newProfile.fullName}"`, "info");
   };
 
-  const handleDeleteCustomUser = (email: string) => {
-    setCustomProfiles((prev) => prev.filter((p) => p.email.toLowerCase() !== email.toLowerCase()));
-    if (activeProfileKey?.toLowerCase() === email.toLowerCase()) {
-      setActiveProfileKey(null);
-    }
+  const handleDeleteCustomUser = async (email: string) => {
+    const store = adminStoreRef.current;
+    const row = adminRows.find((item) => item.profile.email.toLowerCase() === email.toLowerCase());
+    if (!store || !row || adminLoadStatus !== "ready") throw new Error("Client directory is not ready. Reload before deleting.");
+    await store.delete(row.id);
+    if (activeProfileKey === row.id) setActiveProfileKey(null);
     appendAudit("USER_DELETED", `Deleted custom client ${email}`, "critical");
   };
 
@@ -1130,25 +1165,32 @@ export default function App() {
   };
 
   const handleUpdateActiveProfile = (updater: (prev: BankUserProfile) => BankUserProfile) => {
+    const current = customerRowRef.current;
+    if (current && !impersonating) {
+      if (pendingTransfer || pendingTransferError) { window.alert("Resolve the pending transfer before changing your profile."); return; }
+      if (customerSavingRef.current) { window.alert("A change is still saving. Please wait."); return; }
+      const next = updater(structuredClone(current.profile));
+      const allowed = ["phone", "address", "city", "province", "postalCode"] as const;
+      const patch: CustomerContactPatch = {};
+      for (const field of allowed) if (next[field] !== current.profile[field]) patch[field] = next[field] ?? "";
+      const before = { ...current.profile, ...Object.fromEntries(allowed.map((field) => [field, next[field]])) };
+      if (stableStringify(before) !== stableStringify(next)) {
+        window.alert("This action is not connected to the server yet; no change was saved.");
+        return;
+      }
+      if (!Object.keys(patch).length) return;
+      customerSavingRef.current = true;
+      void updateOwnContact(current, patch).then((saved) => {
+        if (customerRowRef.current?.id !== current.id || customerRowRef.current?.version !== current.version) return;
+        customerRowRef.current = saved;
+        setCustomerRow(saved);
+      }).catch(() => window.alert("The change was not saved. Sign in again and retry."))
+        .finally(() => { customerSavingRef.current = false; });
+      return;
+    }
     if (!activeProfileKey) return;
-    updateUserByKey(activeProfileKey, updater);
-  };
-
-  const handleFactoryReset = () => {
-    setProfiles(INITIAL_PROFILES);
-    setCustomProfiles([]);
-    setBankConfig(INITIAL_BANK_CONFIG);
-    setActiveProfileKey(null);
-    setAuditLogs([
-      {
-        id: `aud-rst-${Date.now()}`,
-        timestamp: new Date().toLocaleTimeString("en-CA"),
-        actor: "Administration",
-        action: "FACTORY_RESET",
-        detail: "Restored all profiles, balances, cards, and site settings to defaults.",
-        severity: "critical",
-      },
-    ]);
+    const result = updateUserByKey(activeProfileKey, updater);
+    if (result) void result.catch(() => window.alert("The change was not saved. Return to administration and reload the client file."));
   };
 
   const handleRequestApproval: AdminOps["onRequestApproval"] = (request) => {
@@ -1197,7 +1239,8 @@ export default function App() {
         );
       }
       if (request.action === "client.delete") {
-        handleDeleteCustomUser(request.targetKey);
+        const target = adminRows.find((row) => row.id === request.targetKey);
+        if (target) void handleDeleteCustomUser(target.profile.email).catch(() => window.alert("Client deletion was not confirmed."));
       }
       if (request.action === "config.publish" && payload.config) {
         setBankConfig(payload.config as typeof bankConfig);
@@ -1215,18 +1258,16 @@ export default function App() {
     }
   };
 
-  const handleRestoreBackup = (payload: { users: BankUserProfile[]; bankConfig?: Record<string, unknown> }) => {
-    const restored = payload.users.filter((u) => u && u.email);
-    setCustomProfiles(restored);
-    setProfiles(INITIAL_PROFILES);
-    if (payload.bankConfig) {
-      setBankConfig({ ...INITIAL_BANK_CONFIG, ...(payload.bankConfig as typeof bankConfig) });
-    }
-    setActiveProfileKey(null);
-    appendAudit("BACKUP_RESTORED", `Restored ${restored.length} client record(s) from an uploaded backup file`, "critical");
-  };
-
   const handleAdminSignIn = (identity: AdminIdentity) => {
+    adminStoreRef.current?.close();
+    const store = new AdminProfileStore({ read: readAdminProfiles, create: createAdminProfile, update: updateAdminProfile, remove: deleteAdminProfile }, setAdminRows);
+    adminStoreRef.current = store;
+    setAdminLoadStatus("loading");
+    void store.load().then(() => {
+      if (adminStoreRef.current === store) setAdminLoadStatus("ready");
+    }).catch(() => {
+      if (adminStoreRef.current === store) setAdminLoadStatus("error");
+    });
     setAdminIdentity(identity);
     setAdminAuth(true);
     appendAudit("ADMIN_SIGNIN", `${identity.name} signed in as ${identity.role}`, "info", identity.name);
@@ -1247,7 +1288,63 @@ export default function App() {
     navigate({ kind: "admin" });
   };
 
+  const submitCustomerTransfer = async (request: InternalTransferRequest, current: VersionedProfile) => {
+    if (customerSavingRef.current) throw new Error("A change is still saving. Please wait.");
+    customerSavingRef.current = true;
+    try {
+      const updated = await transferOwnFunds(current, request);
+      clearConfirmedTransfer(window.localStorage, current.id, request.requestId);
+      if (customerRowRef.current?.id === current.id) {
+        customerRowRef.current = updated;
+        setCustomerRow(updated);
+        setPendingTransfer(null);
+      }
+    } finally {
+      customerSavingRef.current = false;
+    }
+  };
+
+  const handleSecureTransfer = async (sourceId: string, destinationId: string, amount: number, memo: string) => {
+    const current = customerRowRef.current;
+    if (!current || impersonating) throw new Error("Sign in again before transferring.");
+    if (pendingTransferError) throw new Error(pendingTransferError);
+    if (customerSavingRef.current) throw new Error("A change is still saving. Please wait.");
+    if (readPendingTransfer(window.localStorage, current.id)) throw new Error("Resolve the previous transfer before submitting another.");
+    const request: InternalTransferRequest = { requestId: crypto.randomUUID(), expectedVersion: current.version, sourceId, destinationId, amount, memo };
+    // If persistence fails, do not send: otherwise a lost response could cause
+    // the user to submit the same transfer twice after refreshing.
+    savePendingTransfer(window.localStorage, current.id, request);
+    setPendingTransfer(request);
+    await submitCustomerTransfer(request, current);
+  };
+
+  const handleRecoverTransfer = async () => {
+    const current = customerRowRef.current;
+    if (!current || impersonating) throw new Error("Sign in again before retrying.");
+    const request = readPendingTransfer(window.localStorage, current.id);
+    if (!request) throw new Error("The pending transfer could not be found.");
+    await submitCustomerTransfer(request, current);
+  };
+
+  const handleSecureCustomerSignIn = (row: VersionedProfile) => {
+    customerRowRef.current = row;
+    setCustomerRow(row);
+    try {
+      setPendingTransfer(readPendingTransfer(window.localStorage, row.id));
+      setPendingTransferError("");
+    } catch (error) {
+      setPendingTransferError(error instanceof Error ? error.message : "Cannot read pending transfer.");
+    }
+    setActiveProfileKey(row.id);
+    openDashboardForProfile(row.profile);
+  };
+
   const handleCustomerSignOut = () => {
+    if (customerRowRef.current && isSupabaseConfigured) void supabase.auth.signOut();
+    customerRowRef.current = null;
+    setCustomerRow(null);
+    setPendingTransfer(null);
+    setPendingTransferError("");
     setActiveProfileKey(null);
     window.localStorage.removeItem(STORAGE_SESSION_KEY);
     clearCookie(STORAGE_SESSION_COOKIE_KEY);
@@ -1255,6 +1352,11 @@ export default function App() {
   };
 
   const handleAdminSignOut = () => {
+    adminStoreRef.current?.close();
+    adminStoreRef.current = null;
+    setImpersonating(false);
+    setActiveProfileKey(null);
+    if (isSupabaseConfigured) void supabase.auth.signOut();
     setAdminAuth(false);
     setAdminIdentity(null);
     appendAudit("ADMIN_SIGNOUT", "Administrator session ended", "info", adminIdentity?.name ?? "Administration");
@@ -1302,6 +1404,20 @@ export default function App() {
         Go to page content
       </a>
 
+      {customerRow && (isDedicatedPersonalDashboard || isDedicatedBusinessDashboard) && (
+        <div role="alert" className="bg-amber-100 px-4 py-3 text-center text-sm text-amber-950">
+          {isDedicatedPersonalDashboard
+            ? "Same-currency transfers between your own deposit accounts and contact changes are connected. Other account actions are not connected yet."
+            : "Same-currency transfers between your own deposit accounts and contact changes are connected. Other business account actions are not connected yet."}
+          {(pendingTransfer || pendingTransferError) && <div className="mt-2 font-semibold">
+            {pendingTransferError || "A transfer is awaiting confirmation. Retry it before making another change."}
+            {pendingTransfer && <button type="button" className="ml-3 underline" onClick={() => {
+              void handleRecoverTransfer().then(() => window.alert("Transfer confirmed.")).catch(() => window.alert("The transfer is not confirmed. Retry the same request or contact support before submitting another."));
+            }}>Retry pending transfer</button>}
+          </div>}
+        </div>
+      )}
+
       {impersonating && (isDedicatedPersonalDashboard || isDedicatedBusinessDashboard) && (
         <div className="bg-[#8a6d3b] text-white">
           <div className="nbc-container flex flex-wrap items-center justify-between gap-2 py-2 text-[12.5px]">
@@ -1323,6 +1439,14 @@ export default function App() {
 
       {isDedicatedAdminDashboard ? (
         <AdminDashboard
+          loadStatus={adminLoadStatus}
+          onReloadProfiles={() => {
+            const store = adminStoreRef.current;
+            if (!store) return;
+            setAdminLoadStatus("loading");
+            void store.load().then(() => { if (adminStoreRef.current === store) setAdminLoadStatus("ready"); })
+              .catch(() => { if (adminStoreRef.current === store) setAdminLoadStatus("error"); });
+          }}
           users={allManagedUsers}
           identity={adminIdentity}
           approvals={approvals}
@@ -1334,19 +1458,16 @@ export default function App() {
           onImpersonateUser={handleImpersonate}
           onRequestApproval={handleRequestApproval}
           onDecideApproval={handleDecideApproval}
-          onRestoreBackup={handleRestoreBackup}
+          onRestoreBackup={() => window.alert("Backup restore is not connected to shared storage.")}
           onSetIdentity={(next) => {
-            setAdminIdentity(next);
-            if (!next) {
-              setAdminAuth(false);
-              navigate({ kind: "home" });
-            }
+            if (!next) handleAdminSignOut();
+            else setAdminIdentity(next);
           }}
           onUpdateBankConfig={(next, detail) => {
             setBankConfig(next);
             appendAudit("CMS_CONFIG_UPDATED", detail, "info");
           }}
-          onFactoryReset={handleFactoryReset}
+          onFactoryReset={() => window.alert("Factory reset is not connected to shared storage.")}
           onGoPublicSite={() => navigate({ kind: "home" })}
           onSignOut={handleAdminSignOut}
         />
@@ -1355,6 +1476,7 @@ export default function App() {
           <Dashboard
             profile={personalPageProfile}
             onUpdateProfile={handleUpdateActiveProfile}
+            onSecureInternalTransfer={customerRow && !impersonating ? handleSecureTransfer : undefined}
             onGoPublicSite={() => navigate({ kind: "home" })}
             onGoHelp={() => navigate({ kind: "support", section: "appointment" })}
             onSignOut={handleCustomerSignOut}
@@ -1367,6 +1489,8 @@ export default function App() {
         >
           <BusinessDashboard
             profile={businessPageProfile}
+            restrictedCustomer={Boolean(customerRow && !impersonating)}
+            onSecureInternalTransfer={customerRow && !impersonating ? handleSecureTransfer : undefined}
             initialTab={businessInitialTab}
             onSelectTab={(tab) => {
               if (route.kind === "business-dashboard" && route.tab === tab) return;
@@ -1416,6 +1540,7 @@ export default function App() {
                 onNavigate={navigate}
                 onSelectPersona={handleSelectPersona}
                 onSignInCustom={handleSignInCustom}
+                onSignInSecureCustomer={handleSecureCustomerSignIn}
                 onSignInAdmin={handleAdminSignIn}
                 onResetCustomPassword={handleResetCustomPassword}
               />

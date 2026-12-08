@@ -119,7 +119,7 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
   const patchAccount = (id: string, changes: Partial<NewClientAccountInput>) =>
     setForm((f) => ({ ...f, accounts: f.accounts.map((a) => (a.id === id ? { ...a, ...changes } : a)) }));
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError("");
     if (!form.fullName.trim() || !form.email.trim()) {
@@ -135,7 +135,12 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
       return;
     }
     const profile = buildManagedProfile(form);
-    ops.onCreateUser(profile);
+    try {
+      await ops.onCreateUser(profile);
+    } catch {
+      setFormError("The client could not be saved. Check the connection and your access, then try again.");
+      return;
+    }
     ops.notify(`${profile.fullName} created with ${profile.accounts.length} account(s).`);
     setCreating(false);
     setForm(initialNewClient());
@@ -202,7 +207,7 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
           <div className="border-b border-[#ece8df] bg-[#fcfbf8] px-5 py-4">
             <h3 className="text-[19px] font-bold text-nbc-navy">Open a new client profile manually</h3>
             <p className="text-[13px] text-[#565656]">
-              The client can immediately sign in with the email and password set here.
+              Creating this profile does not yet create a customer sign-in.
             </p>
           </div>
 
@@ -229,9 +234,6 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
                 </Field>
                 <Field label="Email (sign-in ID) *">
                   <input className={inputCls} type="email" value={form.email} onChange={(e) => patch("email", e.target.value)} placeholder="client@example.ca" required />
-                </Field>
-                <Field label="Temporary password">
-                  <input className={inputCls} value={form.password} onChange={(e) => patch("password", e.target.value)} />
                 </Field>
                 <Field label="Phone">
                   <input className={inputCls} value={form.phone} onChange={(e) => patch("phone", e.target.value)} placeholder="514-555-0142" />
@@ -420,7 +422,6 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
                 sin: get("sin").replace(/\D/g, "").slice(0, 9),
                 branchName: get("branchName") || prev.branchName,
                 advisorName: get("advisorName") || prev.advisorName,
-                password: get("password") || prev.password,
                 notes: get("notes"),
                 businessNumber: get("businessNumber") || prev.businessNumber,
               }),
@@ -441,9 +442,7 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <Field label="Full name"><input name="fullName" className={inputCls} defaultValue={editing.profile.fullName} /></Field>
             <Field label="Email"><input name="email" type="email" className={inputCls} defaultValue={editing.profile.email} /></Field>
-            <Field label="Reset password">
-              <input name="password" className={inputCls} defaultValue={editing.profile.password} placeholder="Leave blank to keep current" autoComplete="new-password" />
-            </Field>
+            <p className="text-[13px] text-[#565656]">Customer password resets are not yet connected.</p>
             <Field label="Phone"><input name="phone" className={inputCls} defaultValue={editing.profile.phone ?? ""} /></Field>
             <Field label="Street address"><input name="address" className={inputCls} defaultValue={editing.profile.address ?? ""} /></Field>
             <Field label="City"><input name="city" className={inputCls} defaultValue={editing.profile.city ?? ""} /></Field>
@@ -609,10 +608,14 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
                   {!u.builtIn && (
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         if (window.confirm(`Delete the profile for ${u.profile.fullName}? This cannot be undone.`)) {
-                          ops.onDeleteCustomUser(u.profile.email);
-                          ops.notify("Client profile deleted.");
+                          try {
+                            await ops.onDeleteCustomUser(u.profile.email);
+                            ops.notify("Client profile deleted.");
+                          } catch {
+                            ops.notify("Client profile was not deleted. Check the connection and your access.");
+                          }
                         }
                       }}
                       className="rounded-full bg-rose-100 px-2.5 py-1 text-[11.5px] font-semibold text-rose-700 hover:bg-rose-200"
@@ -684,7 +687,7 @@ function SelectedClientDetails({
         </DetailBlock>
         <DetailBlock title="Access & notes">
           <p>Status: {p.status ?? "active"}</p>
-          <p>Password: {p.password ? p.password : "Not set"}</p>
+          <p>Customer passwords are managed separately.</p>
           <p className="mt-1 italic text-[#666]">{p.notes || "No internal notes."}</p>
         </DetailBlock>
       </div>

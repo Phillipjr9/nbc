@@ -98,12 +98,8 @@ export async function fetchProfileByEmail(email: string): Promise<BankUserProfil
   return data ? profileFromRow(data as SupabaseProfileRow) : null;
 }
 
-export async function upsertProfile(profile: BankUserProfile) {
-  if (!isSupabaseConfigured) {
-    return { ok: false, reason: "Supabase is not configured" };
-  }
-
-  const payload = {
+function profilePayload(profile: BankUserProfile) {
+  return {
     email: profile.email,
     full_name: profile.fullName,
     role_label: profile.roleLabel,
@@ -115,6 +111,27 @@ export async function upsertProfile(profile: BankUserProfile) {
     profile_data: ensureProfileShape(profile),
     updated_at: new Date().toISOString(),
   };
+}
+
+export async function insertProfile(profile: BankUserProfile): Promise<void> {
+  if (!isSupabaseConfigured) throw new Error("Supabase is not configured; the profile was not created.");
+  const { error } = await supabase.from("profiles").insert(profilePayload(profile));
+  if (error) throw error;
+}
+
+export async function deleteProfile(email: string): Promise<void> {
+  if (!isSupabaseConfigured) throw new Error("Supabase is not configured; the profile was not deleted.");
+  const { data, error } = await supabase.from("profiles").delete().eq("email", email).select("email");
+  if (error) throw error;
+  if (!data || data.length !== 1) throw new Error("The profile was not deleted; refresh and check access.");
+}
+
+export async function upsertProfile(profile: BankUserProfile) {
+  if (!isSupabaseConfigured) {
+    // Callers use exceptions to avoid marking unsaved profiles as synchronized.
+    throw new Error("Supabase is not configured; the profile was not saved.");
+  }
+  const payload = profilePayload(profile);
 
   // The public client only: a service-role key can never ship to a browser.
   //

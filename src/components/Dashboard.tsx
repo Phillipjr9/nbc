@@ -39,6 +39,7 @@ export type DashboardTab =
 type Props = {
   profile: BankUserProfile;
   onUpdateProfile: (updater: (prev: BankUserProfile) => BankUserProfile) => void;
+  onSecureInternalTransfer?: (sourceId: string, destinationId: string, amount: number, memo: string) => Promise<void>;
   onGoPublicSite: () => void;
   onGoHelp: () => void;
   onSignOut: () => void;
@@ -47,6 +48,7 @@ type Props = {
 export default function Dashboard({
   profile,
   onUpdateProfile: updateProfile,
+  onSecureInternalTransfer,
   onGoPublicSite,
   onGoHelp,
   onSignOut,
@@ -187,6 +189,10 @@ export default function Dashboard({
     payload: AnimatedTxPayload,
     commit: () => string[]
   ) => {
+    if (onSecureInternalTransfer) {
+      notify("This action is not connected yet; nothing was submitted.");
+      return;
+    }
     setActiveAnimatedTx(payload);
     setAnimatedTxPhase("verifying");
     window.setTimeout(() => setAnimatedTxPhase("sending"), 420);
@@ -308,8 +314,27 @@ export default function Dashboard({
       }
     }
 
-    const refCode = makeReference("TRF");
     const memoClean = transferMemo.trim();
+    if (onSecureInternalTransfer) {
+      if (!Number.isFinite(amt) || amt > 1_000_000_000 || !/^\d+(?:\.\d{1,2})?$/.test(transferAmt.trim()) || memoClean.length > 200 ||
+          !["chequing", "savings"].includes(src.category) || !["chequing", "savings"].includes(dst.category) || src.currency !== dst.currency) {
+        notify("Only same-currency transfers between deposit accounts with amounts in cents and a memo of at most 200 characters are available.");
+        return;
+      }
+      const pendingDebits = profile.transactions
+        .filter((tx) => tx.accountId === src.id && tx.status === "Pending" && tx.amount < 0)
+        .reduce((total, tx) => total + tx.amount, 0);
+      if (src.balance + pendingDebits < amt) {
+        notify("Insufficient available funds after pending debits.");
+        return;
+      }
+      void onSecureInternalTransfer(src.id, dst.id, amt, memoClean).then(() => {
+        setTransferMemo("");
+        notify("Transfer confirmed.");
+      }).catch(() => notify("Transfer not confirmed. Use Retry pending transfer before submitting another."));
+      return;
+    }
+    const refCode = makeReference("TRF");
     const updatedSrcBal = Math.round((src.balance - amt) * 100) / 100;
 
     runAnimatedTransaction(

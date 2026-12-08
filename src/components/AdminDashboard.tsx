@@ -12,6 +12,7 @@ import {
 } from "../banking/adminOps";
 import { AuditLogEntry, GlobalBankConfig, formatMoney } from "../banking/bankingTypes";
 import AdminApprovals from "./admin/AdminApprovals";
+import AdminProfileChangeLog from "./AdminProfileChangeLog";
 import {
   AdminAnalytics,
   AdminAuditLog,
@@ -33,6 +34,8 @@ import {
 import { ArrowRight, LockIcon } from "./icons";
 
 type Props = {
+  loadStatus?: "loading" | "ready" | "error";
+  onReloadProfiles?: () => void;
   users: AdminOps["users"];
   identity: AdminOps["identity"];
   approvals: AdminOps["approvals"];
@@ -92,6 +95,8 @@ const NAV_GROUPS: { title: string; items: { id: AdminSectionId; label: string; h
 
 
 export default function AdminDashboard({
+  loadStatus = "ready",
+  onReloadProfiles,
   users,
   identity,
   approvals,
@@ -135,14 +140,30 @@ export default function AdminDashboard({
     }
     // A client that was deleted (or renamed) must not leave the workspace
     // pointing at a file that no longer exists.
-    if (clientKey && !users.some((user) => user.key === clientKey)) {
+    if (!clientKey || !users.some((user) => user.key === clientKey)) {
       setClientKey(users[0].key);
     }
   }, [users, selectedKey, clientKey]);
 
-  const notify = (message: string) => {
+  const pendingUpdates = useRef(new Set<Promise<void>>());
+  const showToast = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast((cur) => (cur === message ? null : cur)), 4000);
+  };
+  const notify = (message: string) => {
+    const pending = [...pendingUpdates.current];
+    if (!pending.length) { showToast(message); return; }
+    showToast("Saving changes…");
+    void Promise.allSettled(pending).then((results) => {
+      if (results.every((result) => result.status === "fulfilled")) showToast(message);
+    });
+  };
+  const updateWithConfirmation: AdminOps["onUpdateUser"] = (...args) => {
+    const task = Promise.resolve().then(() => onUpdateUser(...args));
+    pendingUpdates.current.add(task);
+    void task.catch((error: unknown) => {
+      window.alert(`The change was not confirmed: ${error instanceof Error ? error.message : "Unknown error"}. Reload the directory before trying again.`);
+    }).finally(() => pendingUpdates.current.delete(task));
   };
 
   /* ---------------- Support inbox notifications ---------------- */
@@ -209,7 +230,7 @@ export default function AdminDashboard({
     users,
     identity,
     approvals,
-    onUpdateUser,
+    onUpdateUser: updateWithConfirmation,
     onCreateUser,
     onDeleteCustomUser,
     onImpersonateUser,
@@ -514,8 +535,18 @@ export default function AdminDashboard({
         </aside>
 
         <main className="min-w-0">
+        {loadStatus !== "ready" ? (
+          <div role={loadStatus === "error" ? "alert" : "status"} className="rounded-[6px] border border-[#e5e2da] bg-white p-6 text-sm text-nbc-navy">
+            {loadStatus === "loading" ? "Loading client files…" : "Could not load client files. No client data has been changed."}
+            {loadStatus === "error" && onReloadProfiles && <button type="button" className="ml-3 underline" onClick={onReloadProfiles}>Retry</button>}
+          </div>
+        ) : <>
         {tab === "overview" && (
           <div className="space-y-6">
+            <details className="text-[12px] text-[#565656]">
+              <summary className="cursor-pointer">Connection status</summary>
+              <p>Client changes are saved after database confirmation. Customer login creation, approvals, site configuration, the activity log, backups and factory reset are not connected to shared storage.</p>
+            </details>
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <h1 className="text-[25px] font-bold text-nbc-navy sm:text-[28px]">Operations overview</h1>
@@ -687,7 +718,8 @@ export default function AdminDashboard({
         {tab === "config" && (
           <AdminConfig bankConfig={bankConfig} onUpdateBankConfig={onUpdateBankConfig} onFactoryReset={onFactoryReset} ops={ops} />
         )}
-        {tab === "audit" && <AdminAuditLog auditLogs={auditLogs} />}
+        {tab === "audit" && <><AdminAuditLog auditLogs={auditLogs} /><AdminProfileChangeLog revision={users} /></>}
+        </>}
         </main>
       </div>
     </div>
