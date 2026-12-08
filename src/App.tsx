@@ -23,8 +23,6 @@ import {
 } from "./banking/routeMapper";
 import { runDueSchedules } from "./banking/bankingTypes";
 import AdminDashboard from "./components/AdminDashboard";
-import AdminProfileDirectory from "./components/AdminProfileDirectory";
-import AdminProfileChangeLog from "./components/AdminProfileChangeLog";
 import { AdminLoginPage, LoginPage, SignupPage } from "./components/AuthPages";
 import BusinessDashboard from "./components/BusinessDashboard";
 import SupportChat from "./components/SupportChat";
@@ -1440,22 +1438,15 @@ export default function App() {
       )}
 
       {isDedicatedAdminDashboard ? (
-        <>
-        <div role="alert" className="bg-amber-100 px-4 py-3 text-center text-sm text-amber-950">
-          Client changes are saved only after database confirmation. Creating a profile does not yet create a customer login. Approvals, site configuration, the activity log, backups and factory reset are not yet connected to shared storage. Profile change history is recorded separately.
-        </div>
-        <AdminProfileDirectory />
-        <AdminProfileChangeLog revision={adminRows} />
-        <div className="bg-white px-4 py-3 text-center text-sm" role="status">
-          {adminLoadStatus === "loading" ? "Loading client files…" : adminLoadStatus === "error" ? "Could not load client files." : "Client files loaded."}
-          {adminLoadStatus !== "loading" && <button type="button" className="ml-3 underline" onClick={() => {
+        <AdminDashboard
+          loadStatus={adminLoadStatus}
+          onReloadProfiles={() => {
             const store = adminStoreRef.current;
             if (!store) return;
             setAdminLoadStatus("loading");
-            void store.load().then(() => setAdminLoadStatus("ready")).catch(() => setAdminLoadStatus("error"));
-          }}>Reload client files</button>}
-        </div>
-        {adminLoadStatus === "ready" && <AdminDashboard
+            void store.load().then(() => { if (adminStoreRef.current === store) setAdminLoadStatus("ready"); })
+              .catch(() => { if (adminStoreRef.current === store) setAdminLoadStatus("error"); });
+          }}
           users={allManagedUsers}
           identity={adminIdentity}
           approvals={approvals}
@@ -1479,9 +1470,7 @@ export default function App() {
           onFactoryReset={() => window.alert("Factory reset is not connected to shared storage.")}
           onGoPublicSite={() => navigate({ kind: "home" })}
           onSignOut={handleAdminSignOut}
-        />}
-        {adminLoadStatus === "error" && <div className="p-4 text-center"><button onClick={handleAdminSignOut} className="underline">Sign out</button></div>}
-        </>
+        />
       ) : isDedicatedPersonalDashboard && personalPageProfile ? (
         <ErrorBoundary label="personal dashboard" onReset={() => setRoute({ kind: "personal-dashboard" })}>
           <Dashboard
