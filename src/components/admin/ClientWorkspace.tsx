@@ -10,6 +10,7 @@ import {
 } from "../../banking/supportChat";
 import AdminAccounts from "./AdminAccounts";
 import AdminClients from "./AdminClients";
+import CustomerSecurity from "./CustomerSecurity";
 import AdminSupport from "./AdminSupport";
 import AdminTransactions from "./AdminTransactions";
 import { AdminCards } from "./AdminService";
@@ -187,6 +188,7 @@ export default function ClientWorkspace({
           <section aria-label="Client file" className="min-w-0">
             {entry ? (
               <ClientFile
+                key={entry.key}
                 ops={ops}
                 entryKey={entry.key}
                 clientTab={clientTab}
@@ -225,6 +227,7 @@ function ClientFile({
   onSelectTab: (tab: ClientTabId) => void;
   onOpenDirectory: () => void;
 }) {
+  const [securityOpen, setSecurityOpen] = useState(false);
   const entry = ops.users.find((user) => user.key === entryKey);
   if (!entry) return null;
 
@@ -301,6 +304,12 @@ function ClientFile({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {ops.identity?.role === "superadmin" && (
+              <button type="button" aria-expanded={securityOpen} onClick={() => setSecurityOpen(open => !open)}
+                className="rounded-full border border-nbc-navy bg-white px-3 py-1.5 text-[12px] font-semibold text-nbc-navy hover:bg-[#f4f1ea]">
+                {securityOpen ? "Close online access" : "Password & online access"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onSelectTab("support")}
@@ -340,6 +349,10 @@ function ClientFile({
           <MiniTile label="Ledger entries" value={String((p.transactions ?? []).length)} />
         </dl>
       </div>
+
+      {securityOpen && ops.identity?.role === "superadmin" && (
+        <div className="p-4"><CustomerSecurity profileId={entry.key} name={p.fullName || p.email} reload={() => ops.onReloadProfiles?.()} /></div>
+      )}
 
       {/* Client tabs */}
       <div className="scroll-tabs border-b border-[#efefef] px-1">
