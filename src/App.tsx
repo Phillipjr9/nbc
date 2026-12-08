@@ -37,7 +37,8 @@ import { AdviceSection, HelpSection, Hero, PromoSection, ServicesSection } from 
 import SupportPages from "./components/SupportPages";
 import { fetchProfileByEmail, fetchProfiles, profileFromRow, upsertProfile } from "./lib/profileSync";
 import { AdminProfileStore } from "./lib/adminProfileStore";
-import { readAdminProfiles, createAdminProfile, updateAdminProfile, deleteAdminProfile, updateOwnContact, type VersionedProfile, type CustomerContactPatch } from "./lib/authorizedProfileApi";
+import { readAdminProfiles, createAdminProfile, updateAdminProfile, deleteAdminProfile, updateOwnContact, transferOwnFunds, type VersionedProfile, type CustomerContactPatch, type InternalTransferRequest } from "./lib/authorizedProfileApi";
+import { readPendingTransfer, savePendingTransfer, clearConfirmedTransfer } from "./lib/pendingTransfer";
 import { subscribeToProfileChanges } from "./lib/profileRealtime";
 import { ensureProfileShape, isPersistableProfile } from "./lib/profileNormalize";
 import {
@@ -566,6 +567,8 @@ export default function App() {
   const [customerRow, setCustomerRow] = useState<VersionedProfile | null>(null);
   const customerRowRef = useRef<VersionedProfile | null>(null);
   const customerSavingRef = useRef(false);
+  const [pendingTransfer, setPendingTransfer] = useState<InternalTransferRequest | null>(null);
+  const [pendingTransferError, setPendingTransferError] = useState("");
   const [bankConfig, setBankConfig] = useState<GlobalBankConfig>(() =>
     loadStored(STORAGE_CONFIG_KEY, INITIAL_BANK_CONFIG)
   );
@@ -586,6 +589,8 @@ export default function App() {
         adminStoreRef.current = null;
         customerRowRef.current = null;
         setCustomerRow(null);
+        setPendingTransfer(null);
+        setPendingTransferError("");
         setActiveProfileKey(null);
         setAdminAuth(false);
         setAdminIdentity(null);
@@ -1163,6 +1168,7 @@ export default function App() {
   const handleUpdateActiveProfile = (updater: (prev: BankUserProfile) => BankUserProfile) => {
     const current = customerRowRef.current;
     if (current && !impersonating) {
+      if (pendingTransfer || pendingTransferError) { window.alert("Resolve the pending transfer before changing your profile."); return; }
       if (customerSavingRef.current) { window.alert("A change is still saving. Please wait."); return; }
       const next = updater(structuredClone(current.profile));
       const allowed = ["phone", "address", "city", "province", "postalCode"] as const;
@@ -1283,9 +1289,53 @@ export default function App() {
     navigate({ kind: "admin" });
   };
 
+  const submitCustomerTransfer = async (request: InternalTransferRequest, current: VersionedProfile) => {
+    if (customerSavingRef.current) throw new Error("A change is still saving. Please wait.");
+    customerSavingRef.current = true;
+    try {
+      const updated = await transferOwnFunds(current, request);
+      clearConfirmedTransfer(window.localStorage, current.id, request.requestId);
+      if (customerRowRef.current?.id === current.id) {
+        customerRowRef.current = updated;
+        setCustomerRow(updated);
+        setPendingTransfer(null);
+      }
+    } finally {
+      customerSavingRef.current = false;
+    }
+  };
+
+  const handleSecureTransfer = async (sourceId: string, destinationId: string, amount: number, memo: string) => {
+    const current = customerRowRef.current;
+    if (!current || impersonating) throw new Error("Sign in again before transferring.");
+    if (pendingTransferError) throw new Error(pendingTransferError);
+    if (customerSavingRef.current) throw new Error("A change is still saving. Please wait.");
+    if (readPendingTransfer(window.localStorage, current.id)) throw new Error("Resolve the previous transfer before submitting another.");
+    const request: InternalTransferRequest = { requestId: crypto.randomUUID(), expectedVersion: current.version, sourceId, destinationId, amount, memo };
+    // If persistence fails, do not send: otherwise a lost response could cause
+    // the user to submit the same transfer twice after refreshing.
+    savePendingTransfer(window.localStorage, current.id, request);
+    setPendingTransfer(request);
+    await submitCustomerTransfer(request, current);
+  };
+
+  const handleRecoverTransfer = async () => {
+    const current = customerRowRef.current;
+    if (!current || impersonating) throw new Error("Sign in again before retrying.");
+    const request = readPendingTransfer(window.localStorage, current.id);
+    if (!request) throw new Error("The pending transfer could not be found.");
+    await submitCustomerTransfer(request, current);
+  };
+
   const handleSecureCustomerSignIn = (row: VersionedProfile) => {
     customerRowRef.current = row;
     setCustomerRow(row);
+    try {
+      setPendingTransfer(readPendingTransfer(window.localStorage, row.id));
+      setPendingTransferError("");
+    } catch (error) {
+      setPendingTransferError(error instanceof Error ? error.message : "Cannot read pending transfer.");
+    }
     setActiveProfileKey(row.id);
     openDashboardForProfile(row.profile);
   };
@@ -1294,6 +1344,8 @@ export default function App() {
     if (customerRowRef.current && isSupabaseConfigured) void supabase.auth.signOut();
     customerRowRef.current = null;
     setCustomerRow(null);
+    setPendingTransfer(null);
+    setPendingTransferError("");
     setActiveProfileKey(null);
     window.localStorage.removeItem(STORAGE_SESSION_KEY);
     clearCookie(STORAGE_SESSION_COOKIE_KEY);
@@ -1355,7 +1407,15 @@ export default function App() {
 
       {customerRow && (isDedicatedPersonalDashboard || isDedicatedBusinessDashboard) && (
         <div role="alert" className="bg-amber-100 px-4 py-3 text-center text-sm text-amber-950">
-          Account actions are not connected yet. Only contact details can currently be saved.
+          {isDedicatedPersonalDashboard
+            ? "Same-currency transfers between your own deposit accounts and contact changes are connected. Other account actions are not connected yet."
+            : "Only contact changes are connected. Business account actions are not connected yet."}
+          {(pendingTransfer || pendingTransferError) && <div className="mt-2 font-semibold">
+            {pendingTransferError || "A transfer is awaiting confirmation. Retry it before making another change."}
+            {pendingTransfer && <button type="button" className="ml-3 underline" onClick={() => {
+              void handleRecoverTransfer().then(() => window.alert("Transfer confirmed.")).catch(() => window.alert("The transfer is not confirmed. Retry the same request or contact support before submitting another."));
+            }}>Retry pending transfer</button>}
+          </div>}
         </div>
       )}
 
@@ -1425,6 +1485,7 @@ export default function App() {
           <Dashboard
             profile={personalPageProfile}
             onUpdateProfile={handleUpdateActiveProfile}
+            onSecureInternalTransfer={customerRow && !impersonating ? handleSecureTransfer : undefined}
             onGoPublicSite={() => navigate({ kind: "home" })}
             onGoHelp={() => navigate({ kind: "support", section: "appointment" })}
             onSignOut={handleCustomerSignOut}
@@ -1437,6 +1498,7 @@ export default function App() {
         >
           <BusinessDashboard
             profile={businessPageProfile}
+            restrictedCustomer={Boolean(customerRow && !impersonating)}
             initialTab={businessInitialTab}
             onSelectTab={(tab) => {
               if (route.kind === "business-dashboard" && route.tab === tab) return;

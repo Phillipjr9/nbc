@@ -1,4 +1,5 @@
--- NOT YET DEPLOYED. Depends on profile-access-api.sql. This operation transfers
+-- Applied as customer_internal_transfer. Depends on profile-access-api.sql.
+-- This operation transfers
 -- between a customer's own same-currency deposit accounts only. Other payment
 -- types need their own server-side operations and must not fall back to client
 -- document writes. A caller must reuse the same request ID after an uncertain

@@ -45,6 +45,7 @@ type Props = {
   /** Keeps the address bar (and therefore a refresh) in step with the tab. */
   onSelectTab?: (tab: RoutedBizTab) => void;
   onUpdateProfile: (updater: (prev: BankUserProfile) => BankUserProfile) => void;
+  restrictedCustomer?: boolean;
   onGoPublicSite: () => void;
   onGoHelp: () => void;
   onSignOut: () => void;
@@ -83,6 +84,7 @@ export default function BusinessDashboard({
   initialTab = "treasury",
   onSelectTab,
   onUpdateProfile,
+  restrictedCustomer = false,
   onGoPublicSite,
   onGoHelp,
   onSignOut,
@@ -459,6 +461,10 @@ export default function BusinessDashboard({
   };
 
   const runAnimatedTx = (payload: AnimatedTxPayload, commit: () => string[]) => {
+    if (restrictedCustomer) {
+      notify("This action is not connected yet; nothing was submitted.");
+      return;
+    }
     clearAnimatedTxTimers();
     setActiveAnimatedTx(payload);
     setAnimatedTxPhase("verifying");
