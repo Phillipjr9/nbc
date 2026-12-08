@@ -55,11 +55,19 @@ async function call(name: string, args?: Record<string, unknown>): Promise<unkno
 export async function readAdminProfiles(): Promise<VersionedProfile[]> {
   let rows: unknown;
   try {
-    rows = await call("admin_profiles_read");
+    if (!isSupabaseConfigured) throw new AdminProfileLoadError("service");
+    const result = await supabase.rpc("admin_profiles_read");
+    if (result.error) {
+      const code = typeof result.error.code === "string" && /^(?:PGRST[0-9]{3}|[0-9]{2}[A-Z0-9]{3})$/.test(result.error.code) ? result.error.code : "";
+      const status = Number.isInteger(result.status) && result.status >= 100 && result.status <= 599 ? `HTTP ${result.status}` : "network";
+      const reference = code ? `${status} / ${code}` : status;
+      if (code === "42501" || code === "PGRST301" || code === "PGRST302" || result.status === 401 || result.status === 403) throw new AdminProfileLoadError("access");
+      throw new AdminProfileLoadError("service", reference);
+    }
+    rows = result.data;
   } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
-    if (code === "42501" || code === "PGRST301" || code === "PGRST302") throw new AdminProfileLoadError("access");
-    throw new AdminProfileLoadError("service");
+    if (error instanceof AdminProfileLoadError) throw error;
+    throw new AdminProfileLoadError("service", "network");
   }
   try {
     if (!Array.isArray(rows)) throw new Error("Invalid profile response.");

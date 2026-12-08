@@ -19,8 +19,8 @@ describe("authorized profile API", () => {
   it("classifies load failures without exposing server messages", async () => {
     rpc.mockResolvedValueOnce({ data: null, error: { code: "42501", message: "private details" } });
     await expect(readAdminProfiles()).rejects.toMatchObject({ kind: "access", message: "Client files could not be loaded." });
-    rpc.mockResolvedValueOnce({ data: null, error: { code: "PGRST202", message: "private details" } });
-    await expect(readAdminProfiles()).rejects.toMatchObject({ kind: "service" });
+    rpc.mockResolvedValueOnce({ data: null, status: 404, error: { code: "PGRST202", message: "private details" } });
+    await expect(readAdminProfiles()).rejects.toMatchObject({ kind: "service", diagnostic: "HTTP 404 / PGRST202" });
   });
   it("never chooses between multiple customer rows", async () => {
     rpc.mockResolvedValue({ data: [row, row], error: null });
