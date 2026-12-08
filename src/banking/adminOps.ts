@@ -696,7 +696,7 @@ export function applyAdminTransaction(
   };
 
   const accounts = profile.accounts.map((a) => {
-    if (!input.applyBalance || a.id !== input.accountId || input.status === "Pending") return a;
+    if (!input.applyBalance || a.id !== input.accountId || input.status !== "Posted") return a;
     const isDebt = a.category === "credit" || a.category === "loan";
     const next = isDebt ? Math.max(0, a.balance - signed) : Math.max(0, a.balance + signed);
     return { ...a, balance: round2(next) };
