@@ -189,6 +189,7 @@ export type AdminOps = {
     detail: string,
     severity?: "info" | "warning" | "critical"
   ) => Promise<void> | void;
+  onReloadProfiles?: () => void;
   onTransfer?: (input: AdminTransferInput | null) => Promise<void>;
   onCreateUser: (profile: BankUserProfile) => Promise<void>;
   onDeleteCustomUser: (email: string) => Promise<void>;

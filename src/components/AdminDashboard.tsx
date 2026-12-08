@@ -236,6 +236,7 @@ export default function AdminDashboard({
     identity,
     approvals,
     onUpdateUser: updateWithConfirmation,
+    onReloadProfiles,
     onTransfer,
     onCreateUser,
     onDeleteCustomUser,

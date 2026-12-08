@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import CustomerSecurity from "./CustomerSecurity";
 import {
   AdminPanelProps,
   ADVISORS,
@@ -442,7 +443,6 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <Field label="Full name"><input name="fullName" className={inputCls} defaultValue={editing.profile.fullName} /></Field>
             <Field label="Email"><input name="email" type="email" className={inputCls} defaultValue={editing.profile.email} /></Field>
-            <p className="text-[13px] text-[#565656]">Customer password resets are not yet connected.</p>
             <Field label="Phone"><input name="phone" className={inputCls} defaultValue={editing.profile.phone ?? ""} /></Field>
             <Field label="Street address"><input name="address" className={inputCls} defaultValue={editing.profile.address ?? ""} /></Field>
             <Field label="City"><input name="city" className={inputCls} defaultValue={editing.profile.city ?? ""} /></Field>
@@ -474,6 +474,8 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
           </div>
         </form>
       )}
+
+      {editing && ops.identity?.role === "superadmin" && <CustomerSecurity key={editing.key} profileId={editing.key} name={editing.profile.fullName} reload={() => ops.onReloadProfiles?.()} />}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2 rounded-[6px] border border-[#e5e2da] bg-white p-3.5">
