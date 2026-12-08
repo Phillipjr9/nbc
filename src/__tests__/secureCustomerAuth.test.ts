@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { signIn, signUp, signOut, rpc, readOwn } = vi.hoisted(() => ({ signIn: vi.fn(), signUp: vi.fn(), signOut: vi.fn(), rpc: vi.fn(), readOwn: vi.fn() }));
 vi.mock("../lib/supabase", () => ({ isSupabaseConfigured: true, supabase: { auth: { signInWithPassword: signIn, signUp, signOut }, rpc } }));
 vi.mock("../lib/authorizedProfileApi", () => ({ readOwnProfile: readOwn }));
-import { activateCustomer, signInCustomer } from "../lib/secureCustomerAuth";
+import { activateCustomer, signInCustomer, signInPortal } from "../lib/secureCustomerAuth";
 
 describe("secure customer sign-in", () => {
   beforeEach(() => { vi.resetAllMocks(); signOut.mockResolvedValue({ error: null }); });
@@ -36,4 +36,27 @@ describe("secure customer sign-in", () => {
     expect(readOwn).not.toHaveBeenCalled();
     expect(signOut).toHaveBeenCalledOnce();
   });
+  it("routes verified superadmins before trying to claim a customer profile", async () => {
+    signIn.mockResolvedValue({ data: { user: { id: "u", email: "admin@example.test" } }, error: null });
+    rpc.mockResolvedValue({ data: true, error: null });
+    await expect(signInPortal("Admin@example.test", "password")).resolves.toEqual({ kind: "admin", email: "admin@example.test" });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("is_superadmin");
+    expect(readOwn).not.toHaveBeenCalled();
+  });
+  it("requires verified customer profile when the identity is not admin", async () => {
+    signIn.mockResolvedValue({ data: { user: { id: "u", email: "a@example.test" } }, error: null });
+    rpc.mockResolvedValueOnce({ data: false, error: null }).mockResolvedValueOnce({ data: true, error: null });
+    readOwn.mockResolvedValue({ id: "p", version: 1, profile: {} });
+    await expect(signInPortal("a@example.test", "password")).resolves.toMatchObject({ kind: "customer", profile: { id: "p" } });
+    expect(rpc.mock.calls.map(c => c[0])).toEqual(["is_superadmin", "customer_claim_profile"]);
+  });
+  it("fails closed and signs out when the role check fails", async () => {
+    signIn.mockResolvedValue({ data: { user: { id: "u", email: "a@example.test" } }, error: null });
+    rpc.mockResolvedValue({ data: null, error: { message: "offline" } });
+    await expect(signInPortal("a@example.test", "password")).rejects.toThrow("Unable to verify account access");
+    expect(signOut).toHaveBeenCalledOnce(); expect(readOwn).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
 });

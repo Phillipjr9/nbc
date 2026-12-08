@@ -9,7 +9,7 @@ import {
 } from "../banking/bankingTypes";
 import { AdminIdentity } from "../banking/adminOps";
 import { signInSuperAdmin } from "../lib/secureAdminAuth";
-import { activateCustomer, signInCustomer } from "../lib/secureCustomerAuth";
+import { activateCustomer, signInPortal } from "../lib/secureCustomerAuth";
 import type { VersionedProfile } from "../lib/authorizedProfileApi";
 import { normalizeCredentialInput, resolveSignIn } from "../banking/signInResolution";
 import { ArrowRight, LockIcon } from "./icons";
@@ -36,6 +36,7 @@ export function LoginPage({
   onSelectPersona,
   onSignInCustom,
   onSignInSecureCustomer,
+  onSignInAdmin,
   onResetCustomPassword,
 }: LoginPageProps) {
   const [email, setEmail] = useState("");
@@ -70,9 +71,10 @@ export function LoginPage({
 
     if (isSupabaseConfigured) {
       try {
-        const profile = await signInCustomer(cleanEmail, pass);
+        const result = await signInPortal(cleanEmail, pass);
         setPassword("");
-        onSignInSecureCustomer(profile);
+        if (result.kind === "admin") onSignInAdmin({ name: result.email, email: result.email, role: "superadmin" });
+        else onSignInSecureCustomer(result.profile);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Unable to sign in.");
       }
