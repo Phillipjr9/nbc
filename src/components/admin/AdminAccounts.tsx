@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { readPendingAdminTransfer } from "../../lib/adminTransfer";
 import {
   AdminPanelProps,
   ACCOUNT_PRODUCTS,
@@ -43,6 +44,11 @@ export default function AdminAccounts({ ops, selectedKey, onSelectKey, onOpenTab
   const [trAmount, setTrAmount] = useState("500");
   const [trNote, setTrNote] = useState("Administration transfer");
   const [trDate, setTrDate] = useState(todayIso());
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferMessage, setTransferMessage] = useState("");
+  const [pendingTransfer, setPendingTransfer] = useState(() => {
+    try { return Boolean(readPendingAdminTransfer(window.localStorage)); } catch { return true; }
+  });
 
   if (!entry) return <p className="text-[13.5px] text-[#565656]">No client profiles available.</p>;
   const profile = entry.profile;
@@ -163,81 +169,41 @@ export default function AdminAccounts({ ops, selectedKey, onSelectKey, onOpenTab
     ops.notify(`${created.name} opened for ${profile.fullName}.`);
   };
 
-  const handleTransfer = (e: React.FormEvent) => {
+  const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = Number(trAmount);
-    const fromUser = ops.users.find((u) => u.key === trFromKey);
-    const toUser = ops.users.find((u) => u.key === trToKey);
-    const fromAcc = fromUser?.profile.accounts.find((a) => a.id === trFromAcc);
-    const toAcc = toUser?.profile.accounts.find((a) => a.id === trToAcc);
-    if (!fromUser || !toUser || !fromAcc || !toAcc) {
-      ops.notify("Select both a source and destination account.");
-      return;
+    if (transferBusy || pendingTransfer) return;
+    const amount = Number(trAmount);
+    const from = ops.users.find(u => u.key === trFromKey);
+    const to = ops.users.find(u => u.key === trToKey);
+    const source = from?.profile.accounts.find(a => a.id === trFromAcc);
+    const destination = to?.profile.accounts.find(a => a.id === trToAcc);
+    if (!from || !to || !source || !destination) { setTransferMessage("Select both accounts."); return; }
+    if (from.key === to.key && source.id === destination.id) { setTransferMessage("Select different accounts."); return; }
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000000 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7) { setTransferMessage("Enter a valid amount with at most two decimal places."); return; }
+    if (source.currency !== destination.currency || !["chequing", "savings"].includes(source.category) || !["chequing", "savings"].includes(destination.category)) { setTransferMessage("Choose same-currency chequing or savings accounts."); return; }
+    if (!trDate || trNote.length > 200) { setTransferMessage("Enter a date and a note of at most 200 characters."); return; }
+    if (!ops.onTransfer) { setTransferMessage("Secure transfers are not connected."); return; }
+    setTransferBusy(true); setTransferMessage("Submitting transfer…");
+    try {
+      await ops.onTransfer({sourceProfile: from.key, destinationProfile: to.key, sourceAccount: source.id, destinationAccount: destination.id, amount, memo: trNote, date: trDate});
+      setTransferMessage("Transfer posted and balances refreshed.");
+    } catch (error) {
+      setTransferMessage(error instanceof Error ? error.message : "Transfer was not confirmed.");
+    } finally {
+      try { setPendingTransfer(Boolean(readPendingAdminTransfer(window.localStorage))); } catch { setPendingTransfer(true); }
+      setTransferBusy(false);
     }
-    if (fromAcc.id === toAcc.id && fromUser.key === toUser.key) {
-      ops.notify("Source and destination accounts must be different.");
-      return;
-    }
-    if (!amt || amt <= 0) {
-      ops.notify("Enter a transfer amount greater than zero.");
-      return;
-    }
-    if (fromAcc.balance < amt) {
-      ops.notify(`Insufficient balance in ${fromAcc.name}.`);
-      return;
-    }
+  };
 
-    ops.onUpdateUser(
-      fromUser.key,
-      (prev) => ({
-        ...prev,
-        accounts: prev.accounts.map((a) => (a.id === fromAcc.id ? { ...a, balance: round2(a.balance - amt) } : a)),
-        transactions: [
-          {
-            id: newId("tx"),
-            accountId: fromAcc.id,
-            date: trDate || todayIso(),
-            description: `Transfer to ${toUser.profile.fullName} — ${toAcc.name}${trNote ? ` (${trNote})` : ""}`,
-            category: "Transfer",
-            amount: -Math.abs(amt),
-            status: "Posted",
-            reference: `ADM-${Math.floor(Math.random() * 900000 + 100000)}`,
-            createdBy: "Administration",
-          },
-          ...prev.transactions,
-        ],
-      }),
-      "ADMIN_TRANSFER_OUT",
-      `Transferred ${formatMoney(amt, fromAcc.currency)} from ${fromUser.profile.fullName} / ${fromAcc.name} to ${toUser.profile.fullName} / ${toAcc.name}`,
-      "warning"
-    );
-
-    ops.onUpdateUser(
-      toUser.key,
-      (prev) => ({
-        ...prev,
-        accounts: prev.accounts.map((a) => (a.id === toAcc.id ? { ...a, balance: round2(a.balance + amt) } : a)),
-        transactions: [
-          {
-            id: newId("tx"),
-            accountId: toAcc.id,
-            date: trDate || todayIso(),
-            description: `Transfer from ${fromUser.profile.fullName} — ${fromAcc.name}${trNote ? ` (${trNote})` : ""}`,
-            category: "Transfer",
-            amount: Math.abs(amt),
-            status: "Posted",
-            reference: `ADM-${Math.floor(Math.random() * 900000 + 100000)}`,
-            createdBy: "Administration",
-          },
-          ...prev.transactions,
-        ],
-      }),
-      "ADMIN_TRANSFER_IN",
-      `Received ${formatMoney(amt, toAcc.currency)} into ${toUser.profile.fullName} / ${toAcc.name}`,
-      "warning"
-    );
-
-    ops.notify(`Moved ${formatMoney(amt, fromAcc.currency)} from ${fromUser.profile.fullName} to ${toUser.profile.fullName}.`);
+  const retryTransfer = async () => {
+    if (!ops.onTransfer || transferBusy) return;
+    setTransferBusy(true); setTransferMessage("Checking the pending transfer…");
+    try { await ops.onTransfer(null); setTransferMessage("Transfer confirmed and balances refreshed."); }
+    catch (error) { setTransferMessage(error instanceof Error ? error.message : "Transfer was not confirmed."); }
+    finally {
+      try { setPendingTransfer(Boolean(readPendingAdminTransfer(window.localStorage))); } catch { setPendingTransfer(true); }
+      setTransferBusy(false);
+    }
   };
 
   const trFromUser = ops.users.find((u) => u.key === trFromKey);
@@ -611,7 +577,11 @@ export default function AdminAccounts({ ops, selectedKey, onSelectKey, onOpenTab
               </Field>
             </div>
           </div>
-          <button type="submit" className="nbc-btn nbc-btn-primary inline-flex items-center gap-2 py-2.5 text-[13px]">
+          {transferMessage && <p role="status" className="text-[12.5px]">{transferMessage}</p>}
+          {pendingTransfer && <div role="alert" className="text-[12.5px] text-red-700">A transfer is awaiting confirmation. Retry the same request before starting another. Do not clear browser storage.
+            <button type="button" disabled={transferBusy} onClick={() => void retryTransfer()} className="ml-2 underline">Retry pending transfer</button>
+          </div>}
+          <button type="submit" disabled={transferBusy || pendingTransfer} className="nbc-btn nbc-btn-primary inline-flex items-center gap-2 py-2.5 text-[13px] disabled:opacity-50">
             Post transfer <ArrowRight className="h-3 w-3" />
           </button>
         </form>

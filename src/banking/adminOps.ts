@@ -1,3 +1,4 @@
+import type { AdminTransferInput } from "../lib/adminTransfer";
 import {
   AccountCategory,
   BankAccount,
@@ -188,6 +189,7 @@ export type AdminOps = {
     detail: string,
     severity?: "info" | "warning" | "critical"
   ) => Promise<void> | void;
+  onTransfer?: (input: AdminTransferInput | null) => Promise<void>;
   onCreateUser: (profile: BankUserProfile) => Promise<void>;
   onDeleteCustomUser: (email: string) => Promise<void>;
   onImpersonateUser: (key: string) => void;

@@ -1,3 +1,4 @@
+import { readPendingAdminTransfer, savePendingAdminTransfer, clearPendingAdminTransfer, type AdminTransferInput, type AdminTransferRequest } from "./adminTransfer";
 import type { BankUserProfile } from "../banking/bankingTypes";
 import type { VersionedProfile } from "./authorizedProfileApi";
 
@@ -6,6 +7,7 @@ export interface AdminProfileBackend {
   create(profile: BankUserProfile): Promise<VersionedProfile>;
   update(current: VersionedProfile, next: BankUserProfile): Promise<VersionedProfile>;
   remove(current: VersionedProfile): Promise<void>;
+  transfer?(request: AdminTransferRequest): Promise<void>;
 }
 
 /** Server-confirmed in-memory profiles. The dashboard must not cache these in
@@ -17,6 +19,8 @@ export class AdminProfileStore {
   private pending = new Map<string, Promise<unknown>>();
   private blocked = new Set<string>();
   private closed = false;
+  private transferring = false;
+  private creating = 0;
   private revision = 0;
   private loadGeneration = 0;
 
@@ -30,7 +34,7 @@ export class AdminProfileStore {
 
   async load(): Promise<void> {
     this.assertOpen();
-    if (this.pending.size) throw new Error("Wait for profile changes to finish before reloading.");
+    if (this.pending.size || this.transferring || this.creating) throw new Error("Wait for profile changes to finish before reloading.");
     const revision = this.revision;
     const generation = ++this.loadGeneration;
     const rows = await this.backend.read();
@@ -44,8 +48,11 @@ export class AdminProfileStore {
 
   async create(profile: BankUserProfile): Promise<void> {
     this.assertOpen();
+    if (this.transferring) throw new Error("Wait for the transfer to finish.");
     this.revision++;
-    const row = await this.backend.create(profile);
+    this.creating++;
+    let row: VersionedProfile;
+    try { row = await this.backend.create(profile); } finally { this.creating--; }
     this.assertOpen();
     if (this.rows.has(row.id)) throw new Error("A duplicate profile ID was returned. Reload the directory.");
     this.revision++;
@@ -55,6 +62,7 @@ export class AdminProfileStore {
 
   private enqueue(id: string, run: (current: VersionedProfile) => Promise<VersionedProfile | null>): Promise<void> {
     this.assertOpen();
+    if (this.transferring) throw new Error("Wait for the transfer to finish.");
     this.revision++;
     const previous = this.pending.get(id) ?? Promise.resolve();
     const job = previous.then(async () => {
@@ -86,6 +94,53 @@ export class AdminProfileStore {
 
   delete(id: string): Promise<void> {
     return this.enqueue(id, async (current) => { await this.backend.remove(current); return null; });
+  }
+
+  /** Exclusively coordinates the RPC with profile edits and directory reloads.
+   * The durable request survives an uncertain response or browser reload. */
+  async transfer(input: AdminTransferInput | null, storage: Storage): Promise<void> {
+    this.assertOpen();
+    if (this.transferring || this.pending.size || this.creating) throw new Error("Wait for profile changes to finish.");
+    if (!this.backend.transfer) throw new Error("Transfers are not connected.");
+    this.transferring = true;
+    this.revision++;
+    try {
+      let request = readPendingAdminTransfer(storage);
+      if (input && request) throw new Error("Resolve the previous transfer before submitting another.");
+      if (!input && !request) throw new Error("No pending transfer to retry.");
+      if (input) {
+        const source = this.rows.get(input.sourceProfile), destination = this.rows.get(input.destinationProfile);
+        if (!source || !destination || this.blocked.has(input.sourceProfile) || this.blocked.has(input.destinationProfile))
+          throw new Error("Reload the client directory before transferring.");
+        request = { ...input, requestId: crypto.randomUUID(), sourceVersion: source.version, destinationVersion: destination.version };
+        savePendingAdminTransfer(storage, request);
+      }
+      if (!request) throw new Error("Missing transfer request.");
+      try {
+        await this.backend.transfer(request);
+      } catch (error) {
+        const e = error as {code?: string; message?: string};
+        // These SQL errors prove this exact request did not commit. A request ID
+        // collision or auth/network failure is ambiguous and must be retained.
+        if (e.code === "40001" || (e.code === "22023" && e.message !== "Request ID already used")) {
+          clearPendingAdminTransfer(storage, request.requestId);
+          this.blocked.add(request.sourceProfile); this.blocked.add(request.destinationProfile);
+          throw new Error(`${e.message || "Transfer rejected"}. Reload the directory before trying again.`);
+        }
+        throw new Error("Transfer outcome is unconfirmed. Retry the pending request; do not submit a new transfer.");
+      }
+      // Keep the request until the refreshed server snapshot is installed.
+      const rows = await this.backend.read();
+      this.assertOpen();
+      if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Invalid directory response. Retry the pending transfer.");
+      this.rows = new Map(rows.map(row => [row.id, structuredClone(row)]));
+      this.blocked.clear();
+      this.publish();
+      clearPendingAdminTransfer(storage, request.requestId);
+    } finally {
+      this.revision++;
+      this.transferring = false;
+    }
   }
 
   close(): void {

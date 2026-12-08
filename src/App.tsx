@@ -1,3 +1,4 @@
+import { postAdminTransfer } from "./lib/adminTransfer";
 import { adminLoadFailureMessage } from "./lib/adminLoadError";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -1262,7 +1263,7 @@ export default function App() {
 
   const handleAdminSignIn = (identity: AdminIdentity) => {
     adminStoreRef.current?.close();
-    const store = new AdminProfileStore({ read: readAdminProfiles, create: createAdminProfile, update: updateAdminProfile, remove: deleteAdminProfile }, setAdminRows);
+    const store = new AdminProfileStore({ read: readAdminProfiles, create: createAdminProfile, update: updateAdminProfile, remove: deleteAdminProfile, transfer: postAdminTransfer }, setAdminRows);
     adminStoreRef.current = store;
     setAdminLoadStatus("loading");
     setAdminLoadError("");
@@ -1458,6 +1459,11 @@ export default function App() {
           bankConfig={bankConfig}
           auditLogs={auditLogs}
           onUpdateUser={updateUserByKey}
+          onTransfer={async (input) => {
+            const store = adminStoreRef.current;
+            if (!store || adminLoadStatus !== "ready") throw new Error("Client records are not ready. Reload the directory.");
+            await store.transfer(input, window.localStorage);
+          }}
           onCreateUser={handleAdminCreateUser}
           onDeleteCustomUser={handleDeleteCustomUser}
           onImpersonateUser={handleImpersonate}

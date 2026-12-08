@@ -43,6 +43,7 @@ type Props = {
   bankConfig: GlobalBankConfig;
   auditLogs: AuditLogEntry[];
   onUpdateUser: AdminOps["onUpdateUser"];
+  onTransfer?: AdminOps["onTransfer"];
   onCreateUser: AdminOps["onCreateUser"];
   onDeleteCustomUser: AdminOps["onDeleteCustomUser"];
   onImpersonateUser: AdminOps["onImpersonateUser"];
@@ -105,6 +106,7 @@ export default function AdminDashboard({
   bankConfig,
   auditLogs,
   onUpdateUser,
+  onTransfer,
   onCreateUser,
   onDeleteCustomUser,
   onImpersonateUser,
@@ -234,6 +236,7 @@ export default function AdminDashboard({
     identity,
     approvals,
     onUpdateUser: updateWithConfirmation,
+    onTransfer,
     onCreateUser,
     onDeleteCustomUser,
     onImpersonateUser,
