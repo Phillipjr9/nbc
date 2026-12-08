@@ -21,6 +21,7 @@ import {
 import { Transaction, TRANSFER_FAILURE_REASONS, REVERSAL_REASONS, formatMoney } from "../../banking/bankingTypes";
 import { Field, inputCls } from "./AdminClients";
 import { addDaysIso } from "../../lib/dates";
+import { stableStringify } from "../../lib/stableStringify";
 
 const subtractDays = (days: number) => addDaysIso(todayIso(), -days);
 
@@ -158,12 +159,32 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
     if (!keepOpen) setAmount("");
   };
 
+  // Legacy records can contain the same transaction ID more than once. The
+  // current mutation API identifies entries by ID, so proceeding would alter
+  // every matching entry, not just the one selected.
+  const hasUniqueTransactionId = (userKey: string, tx: Transaction) => {
+    const user = ops.users.find((candidate) => candidate.key === userKey);
+    if (!user || user.profile.transactions.filter((candidate) => candidate.id === tx.id).length !== 1) {
+      ops.notify("This entry has an ambiguous transaction ID and cannot be changed safely. No changes were made.");
+      return false;
+    }
+    return true;
+  };
+
+  const assertTransactionUnchanged = (transactions: Transaction[], tx: Transaction) => {
+    const matches = transactions.filter((candidate) => candidate.id === tx.id);
+    if (matches.length !== 1 || stableStringify(matches[0]) !== stableStringify(tx)) {
+      throw new Error("This entry changed or its ID is ambiguous. Reload before trying again");
+    }
+  };
+
   const toggleStatus = (userKey: string, tx: Transaction) => {
+    if (!hasUniqueTransactionId(userKey, tx)) return;
     const current = tx.status ?? "Posted";
     const next: Transaction["status"] = current === "Posted" ? "Pending" : current === "Pending" ? "Failed" : "Posted";
     ops.onUpdateUser(
       userKey,
-      (prev) => ({
+      (prev) => (assertTransactionUnchanged(prev.transactions, tx), {
         ...prev,
         transactions: prev.transactions.map((t) =>
           t.id === tx.id
@@ -183,6 +204,7 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
   };
 
   const reverseTx = (userKey: string, tx: Transaction, reason: string) => {
+    if (!hasUniqueTransactionId(userKey, tx)) return;
     if (!can(ops.identity, "transactions.reverse")) {
       ops.notify("Your role cannot reverse ledger entries.");
       return;
@@ -261,10 +283,11 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
   };
 
   const deleteTx = (userKey: string, tx: Transaction) => {
+    if (!hasUniqueTransactionId(userKey, tx)) return;
     if (!window.confirm("Delete this ledger entry? Balances are not recalculated automatically.")) return;
     ops.onUpdateUser(
       userKey,
-      (prev) => ({ ...prev, transactions: prev.transactions.filter((t) => t.id !== tx.id) }),
+      (prev) => (assertTransactionUnchanged(prev.transactions, tx), { ...prev, transactions: prev.transactions.filter((t) => t.id !== tx.id) }),
       "TX_DELETED",
       `Deleted entry "${tx.description}" (${formatMoney(tx.amount)})`,
       "critical"
@@ -762,9 +785,13 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
 
       {/* Edit entry */}
       {editingTx && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setEditingTx(null)}>
         <form
+          role="dialog" aria-modal="true" aria-label="Edit ledger entry"
+          onClick={(e) => e.stopPropagation()}
           onSubmit={(e) => {
             e.preventDefault();
+            if (!hasUniqueTransactionId(editingTx.userKey, editingTx.tx)) return;
             const data = new FormData(e.currentTarget as HTMLFormElement);
             const newAmount = round2(Number(data.get("amount")) || 0);
             const sign = String(data.get("type")) === "credit" ? 1 : -1;
@@ -773,7 +800,7 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
             const editedFailureDetails = String(data.get("failureDetails") || "").trim();
             ops.onUpdateUser(
               editingTx.userKey,
-              (prev) => ({
+              (prev) => (assertTransactionUnchanged(prev.transactions, editingTx.tx), {
                 ...prev,
                 transactions: prev.transactions.map((t) =>
                   t.id === editingTx.tx.id
@@ -796,8 +823,9 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
             ops.notify("Ledger entry updated (balances are not recalculated).");
             setEditingTx(null);
           }}
-          className="grid gap-2.5 rounded-[6px] border border-[#e5e2da] bg-[#fcfbf8] p-4 sm:grid-cols-2 lg:grid-cols-6"
+          className="grid max-h-[90vh] w-full max-w-5xl gap-2.5 overflow-y-auto rounded-[6px] border border-[#e5e2da] bg-[#fcfbf8] p-4 sm:grid-cols-2 lg:grid-cols-6"
         >
+          <h3 className="text-[16px] font-bold text-nbc-navy sm:col-span-2 lg:col-span-6">Edit ledger entry</h3>
           <Field label="Date"><input name="date" type="date" className={inputCls} defaultValue={editingTx.tx.date} /></Field>
           <div className="lg:col-span-2">
             <Field label="Description"><input name="description" className={inputCls} defaultValue={editingTx.tx.description} /></Field>
@@ -835,6 +863,7 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
             <button type="button" onClick={() => setEditingTx(null)} className="nbc-btn nbc-btn-ghost py-2 text-[12.5px]">Cancel</button>
           </div>
         </form>
+        </div>
       )}
 
       {/* Reversal confirmation dialog */}
@@ -912,8 +941,8 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
 
         {/* Mobile rows */}
         <ul className="divide-y divide-[#efefef] md:hidden">
-          {rows.slice(0, visibleCount).map((r) => (
-            <li key={`${r.userKey}-${r.tx.id}`} className="px-3.5 py-3">
+          {rows.slice(0, visibleCount).map((r, index) => (
+            <li key={`${r.userKey}-${r.tx.id}-${index}`} className="px-3.5 py-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="break-words text-[13px] font-semibold text-[#121212]">{r.tx.description}</p>
@@ -941,8 +970,8 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
                 }`}>
                   {r.tx.status ?? "Posted"}
                 </button>
-                <button type="button" onClick={() => setEditingTx({ userKey: r.userKey, tx: r.tx })} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy">Edit</button>
-                <button type="button" onClick={() => setPendingReversal({ userKey: r.userKey, tx: r.tx })} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy">Reverse</button>
+                <button type="button" onClick={() => { if (hasUniqueTransactionId(r.userKey, r.tx)) setEditingTx({ userKey: r.userKey, tx: r.tx }); }} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy">Edit</button>
+                <button type="button" onClick={() => { if (hasUniqueTransactionId(r.userKey, r.tx)) ops.notify("Reversal is temporarily unavailable while transaction matching is repaired. No changes were made."); }} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy">Reverse</button>
                 <button type="button" onClick={() => deleteTx(r.userKey, r.tx)} className="rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">Delete</button>
               </div>
             </li>
@@ -965,8 +994,8 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
               </tr>
             </thead>
             <tbody className="divide-y divide-[#efefef]">
-              {rows.slice(0, visibleCount).map((r) => (
-                <tr key={`${r.userKey}-${r.tx.id}`} className="hover:bg-[#faf8f3]">
+              {rows.slice(0, visibleCount).map((r, index) => (
+                <tr key={`${r.userKey}-${r.tx.id}-${index}`} className="hover:bg-[#faf8f3]">
                   <td className="whitespace-nowrap px-3 py-2.5 tabular-nums text-[#565656]">{r.tx.date}</td>
                   <td className="px-3 py-2.5">
                     <p className="truncate font-semibold text-nbc-navy">{r.userName}</p>
@@ -1000,8 +1029,8 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
                   </td>
                   <td className="whitespace-nowrap px-3 py-2.5 text-right">
                     <div className="inline-flex gap-1">
-                      <button type="button" onClick={() => setEditingTx({ userKey: r.userKey, tx: r.tx })} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy hover:bg-[#e8e3d8]">Edit</button>
-                      <button type="button" onClick={() => setPendingReversal({ userKey: r.userKey, tx: r.tx })} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy hover:bg-amber-100">Reverse</button>
+                      <button type="button" onClick={() => { if (hasUniqueTransactionId(r.userKey, r.tx)) setEditingTx({ userKey: r.userKey, tx: r.tx }); }} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy hover:bg-[#e8e3d8]">Edit</button>
+                      <button type="button" onClick={() => { if (hasUniqueTransactionId(r.userKey, r.tx)) ops.notify("Reversal is temporarily unavailable while transaction matching is repaired. No changes were made."); }} className="rounded bg-[#f4f1ea] px-2 py-0.5 text-[11px] font-semibold text-nbc-navy hover:bg-amber-100">Reverse</button>
                       <button type="button" onClick={() => deleteTx(r.userKey, r.tx)} className="rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-200">Delete</button>
                     </div>
                   </td>
