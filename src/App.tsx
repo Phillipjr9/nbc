@@ -24,6 +24,7 @@ import {
 import { runDueSchedules } from "./banking/bankingTypes";
 import AdminDashboard from "./components/AdminDashboard";
 import AdminProfileDirectory from "./components/AdminProfileDirectory";
+import AdminProfileChangeLog from "./components/AdminProfileChangeLog";
 import { AdminLoginPage, LoginPage, SignupPage } from "./components/AuthPages";
 import BusinessDashboard from "./components/BusinessDashboard";
 import SupportChat from "./components/SupportChat";
@@ -1441,9 +1442,10 @@ export default function App() {
       {isDedicatedAdminDashboard ? (
         <>
         <div role="alert" className="bg-amber-100 px-4 py-3 text-center text-sm text-amber-950">
-          Client changes are saved only after database confirmation. Creating a profile does not yet create a customer login. Approvals, site configuration, audit, backups and factory reset are not yet connected to shared storage.
+          Client changes are saved only after database confirmation. Creating a profile does not yet create a customer login. Approvals, site configuration, the activity log, backups and factory reset are not yet connected to shared storage. Profile change history is recorded separately.
         </div>
         <AdminProfileDirectory />
+        <AdminProfileChangeLog revision={adminRows} />
         <div className="bg-white px-4 py-3 text-center text-sm" role="status">
           {adminLoadStatus === "loading" ? "Loading client files…" : adminLoadStatus === "error" ? "Could not load client files." : "Client files loaded."}
           {adminLoadStatus !== "loading" && <button type="button" className="ml-3 underline" onClick={() => {

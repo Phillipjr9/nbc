@@ -6,7 +6,7 @@ import { INITIAL_PROFILES } from "../banking/bankingTypes";
 const backend = vi.hoisted(() => ({ read: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn() }));
 vi.mock("../lib/supabase", () => ({
   isSupabaseConfigured: true,
-  supabase: { auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }), signOut: vi.fn() } },
+  supabase: { rpc: vi.fn().mockResolvedValue({ data: [], error: null }), auth: { onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }), signOut: vi.fn() } },
 }));
 vi.mock("../lib/authorizedProfileApi", () => ({ readAdminProfiles: backend.read, createAdminProfile: backend.create, updateAdminProfile: backend.update, deleteAdminProfile: backend.remove }));
 vi.mock("../lib/profileSync", () => ({ fetchProfiles: vi.fn().mockResolvedValue([]), fetchProfileByEmail: vi.fn().mockResolvedValue(null), profileFromRow: vi.fn(), upsertProfile: vi.fn() }));

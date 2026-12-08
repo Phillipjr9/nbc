@@ -433,7 +433,7 @@ export function AdminAuditLog({ auditLogs }: { auditLogs: AuditLogEntry[] }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-[22px] font-bold text-nbc-navy sm:text-[24px]">Audit log</h2>
-          <p className="text-[13px] text-[#565656]">Every administrative action is timestamped, attributed and exportable.</p>
+          <p className="text-[13px] text-[#565656]">This browser-only activity log is not a complete or shared audit. See shared profile change history for database-recorded profile mutations.</p>
         </div>
         <button
           type="button"
