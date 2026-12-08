@@ -1410,7 +1410,7 @@ export default function App() {
         <div role="alert" className="bg-amber-100 px-4 py-3 text-center text-sm text-amber-950">
           {isDedicatedPersonalDashboard
             ? "Same-currency transfers between your own deposit accounts and contact changes are connected. Other account actions are not connected yet."
-            : "Only contact changes are connected. Business account actions are not connected yet."}
+            : "Same-currency transfers between your own deposit accounts and contact changes are connected. Other business account actions are not connected yet."}
           {(pendingTransfer || pendingTransferError) && <div className="mt-2 font-semibold">
             {pendingTransferError || "A transfer is awaiting confirmation. Retry it before making another change."}
             {pendingTransfer && <button type="button" className="ml-3 underline" onClick={() => {
@@ -1501,6 +1501,7 @@ export default function App() {
           <BusinessDashboard
             profile={businessPageProfile}
             restrictedCustomer={Boolean(customerRow && !impersonating)}
+            onSecureInternalTransfer={customerRow && !impersonating ? handleSecureTransfer : undefined}
             initialTab={businessInitialTab}
             onSelectTab={(tab) => {
               if (route.kind === "business-dashboard" && route.tab === tab) return;

@@ -46,6 +46,7 @@ type Props = {
   onSelectTab?: (tab: RoutedBizTab) => void;
   onUpdateProfile: (updater: (prev: BankUserProfile) => BankUserProfile) => void;
   restrictedCustomer?: boolean;
+  onSecureInternalTransfer?: (sourceId: string, destinationId: string, amount: number, memo: string) => Promise<void>;
   onGoPublicSite: () => void;
   onGoHelp: () => void;
   onSignOut: () => void;
@@ -85,6 +86,7 @@ export default function BusinessDashboard({
   onSelectTab,
   onUpdateProfile,
   restrictedCustomer = false,
+  onSecureInternalTransfer,
   onGoPublicSite,
   onGoHelp,
   onSignOut,
@@ -219,11 +221,14 @@ export default function BusinessDashboard({
     fromLabel: string;
     toLabel: string;
     amount: number;
+    currency?: "CAD" | "USD";
     actionLabel: string;
     onConfirm: () => void;
   };
 
   const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer | null>(null);
+  const [secureTransferBusy, setSecureTransferBusy] = useState(false);
+  const secureTransferBusyRef = useRef(false);
 
   const [taxPayeeId, setTaxPayeeId] = useState(profile.payees[0]?.id ?? "");
   const [taxAmt, setTaxAmt] = useState("3480.00");
@@ -513,6 +518,7 @@ export default function BusinessDashboard({
 
   // Handlers
   const handleRunPayroll = () => {
+    if (restrictedCustomer) { notify("This action is not connected yet; nothing was submitted."); return; }
     const activeEmps = payroll.filter((e) => e.active);
     const total = activeEmps.reduce((s, e) => s + e.biweeklyNet, 0);
     const src = operatingAccounts.find((a) => a.currency === "CAD") ?? operatingAccounts[0];
@@ -615,6 +621,7 @@ export default function BusinessDashboard({
   };
 
   const handleCollectInvoice = (inv: BusinessInvoice) => {
+    if (restrictedCustomer) { notify("This action is not connected yet; nothing was submitted."); return; }
     const dst =
       profile.accounts.find((a) => a.category === "chequing" && a.currency === inv.currency) ??
       operatingAccounts[0];
@@ -662,6 +669,7 @@ export default function BusinessDashboard({
 
   const handleSendWire = (e: React.FormEvent) => {
     e.preventDefault();
+    if (restrictedCustomer) { notify("This action is not connected yet; nothing was submitted."); return; }
     const amt = Number(wireAmt);
     const src = profile.accounts.find((a) => a.id === wireSrcId) ?? operatingAccounts[0];
     const beneficiaryName = wireBeneficiary.trim();
@@ -741,6 +749,7 @@ export default function BusinessDashboard({
 
   const handleTaxRemittance = (e: React.FormEvent) => {
     e.preventDefault();
+    if (restrictedCustomer) { notify("This action is not connected yet; nothing was submitted."); return; }
     const amt = Number(taxAmt);
     const src = operatingAccounts.find((a) => a.currency === "CAD") ?? operatingAccounts[0];
     const payee = profile.payees.find((p) => p.id === taxPayeeId) ?? profile.payees[0];
@@ -810,6 +819,7 @@ export default function BusinessDashboard({
   /** Converts funds between the corporate CAD and USD operating accounts at the posted rate. */
   const handleFxConvert = (e: React.FormEvent) => {
     e.preventDefault();
+    if (restrictedCustomer) { notify("This action is not connected yet; nothing was submitted."); return; }
     const amt = Number(fxAmount);
     const from = profile.accounts.find((a) => a.id === fxFromId);
     if (!from || !amt || amt <= 0) {
@@ -930,6 +940,15 @@ export default function BusinessDashboard({
       notify("Select two distinct accounts and a valid amount.");
       return;
     }
+    if (restrictedCustomer) {
+      if (!onSecureInternalTransfer) { notify("This action is not connected yet; nothing was submitted."); return; }
+      if (!Number.isFinite(amt) || amt > 1_000_000_000 || !/^\d+(?:\.\d{1,2})?$/.test(trAmt.trim()) ||
+          !["chequing", "savings"].includes(src.category) || !["chequing", "savings"].includes(dst.category) || src.currency !== dst.currency) {
+        notify("Only same-currency transfers between deposit accounts with amounts in cents are available."); return;
+      }
+      const pendingDebits = profile.transactions.filter(tx => tx.accountId === src.id && tx.status === "Pending" && tx.amount < 0).reduce((total, tx) => total + tx.amount, 0);
+      if (src.balance + pendingDebits < amt) { notify("Insufficient available funds after pending debits."); return; }
+    }
     const updatedSrc = Math.round((src.balance - amt) * 100) / 100;
 
     setPendingTransfer({
@@ -939,8 +958,22 @@ export default function BusinessDashboard({
       fromLabel: `${src.name} (${src.currency})`,
       toLabel: `${dst.name} (${dst.currency})`,
       amount: amt,
+      currency: src.currency,
       actionLabel: "Confirm & send transfer",
       onConfirm: () => {
+        if (restrictedCustomer) {
+          if (!onSecureInternalTransfer || secureTransferBusyRef.current) return;
+          secureTransferBusyRef.current = true;
+          setSecureTransferBusy(true);
+          void onSecureInternalTransfer(src.id, dst.id, amt, "").then(() => {
+            setPendingTransfer(null);
+            notify("Transfer confirmed.");
+          }).catch(() => {
+            setPendingTransfer(null);
+            notify("Transfer not confirmed. Use Retry pending transfer if shown before submitting another.");
+          }).finally(() => { secureTransferBusyRef.current = false; setSecureTransferBusy(false); });
+          return;
+        }
         runAnimatedTx(
           {
             kind: "transfer",
@@ -1001,6 +1034,7 @@ export default function BusinessDashboard({
 
   const handleBusinessCardTransfer = (e: React.FormEvent) => {
     e.preventDefault();
+    if (restrictedCustomer) { notify("This action is not connected yet; nothing was submitted."); return; }
 
     if (profile.status === "frozen" || !!profile.transfersPaused) {
       recordFailedTransfer({
@@ -2397,6 +2431,7 @@ export default function BusinessDashboard({
                 <button
                   key={id}
                   type="button"
+                  disabled={secureTransferBusy}
                   onClick={() => {
                     setPendingTransfer(null);
                     setWireMode(id);
@@ -2441,16 +2476,16 @@ export default function BusinessDashboard({
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-[13px] font-semibold uppercase tracking-[0.08em] text-[#565656]">Amount</span>
                     <span className="text-[24px] font-bold tabular-nums text-nbc-navy">
-                      {formatMoney(pendingTransfer.amount, pendingTransfer.kind === "wire" ? (wireFxCurr === "USD" ? "USD" : "CAD") : "CAD")}
+                      {formatMoney(pendingTransfer.amount, pendingTransfer.currency ?? (pendingTransfer.kind === "wire" ? (wireFxCurr === "USD" ? "USD" : "CAD") : "CAD"))}
                     </span>
                   </div>
                 </div>
 
                 <div className="mt-6 flex flex-wrap gap-3">
-                  <button type="button" onClick={pendingTransfer.onConfirm} className="nbc-btn nbc-btn-primary">
+                  <button type="button" disabled={secureTransferBusy} onClick={pendingTransfer.onConfirm} className="nbc-btn nbc-btn-primary">
                     {pendingTransfer.actionLabel}
                   </button>
-                  <button type="button" onClick={() => setPendingTransfer(null)} className="nbc-btn nbc-btn-ghost">
+                  <button type="button" disabled={secureTransferBusy} onClick={() => setPendingTransfer(null)} className="nbc-btn nbc-btn-ghost">
                     Edit details
                   </button>
                 </div>
@@ -2841,6 +2876,7 @@ export default function BusinessDashboard({
                 className="max-w-[660px] space-y-4 rounded-[6px] border border-[#e5e2da] bg-[#f8f6f1] p-6"
               >
                 <h2 className="text-[20px] font-bold text-nbc-navy">Inter-account treasury sweep</h2>
+                {restrictedCustomer && <p className="text-[13px] text-[#565656]">Only same-currency transfers between your own chequing or savings accounts are connected. Credit line payments and currency conversion are not connected.</p>}
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
                     <label htmlFor="ts-f" className="block text-[13px] font-semibold text-[#121212]">
