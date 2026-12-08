@@ -23,6 +23,7 @@ import {
 } from "./banking/routeMapper";
 import { runDueSchedules } from "./banking/bankingTypes";
 import AdminDashboard from "./components/AdminDashboard";
+import AdminProfileDirectory from "./components/AdminProfileDirectory";
 import { AdminLoginPage, LoginPage, SignupPage } from "./components/AuthPages";
 import BusinessDashboard from "./components/BusinessDashboard";
 import SupportChat from "./components/SupportChat";
@@ -1324,8 +1325,9 @@ export default function App() {
       {isDedicatedAdminDashboard ? (
         <>
         <div role="alert" className="bg-amber-100 px-4 py-3 text-center text-sm text-amber-950">
-          Testing only: database profile access is not yet restored. Client data may be incomplete and changes may not be saved.
+          Testing only: full client files and database edits are not connected. Changes may not be saved.
         </div>
+        <AdminProfileDirectory />
         <AdminDashboard
           users={allManagedUsers}
           identity={adminIdentity}
