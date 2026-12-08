@@ -187,7 +187,7 @@ export type AdminOps = {
     action: string,
     detail: string,
     severity?: "info" | "warning" | "critical"
-  ) => void;
+  ) => Promise<void> | void;
   onCreateUser: (profile: BankUserProfile) => Promise<void>;
   onDeleteCustomUser: (email: string) => Promise<void>;
   onImpersonateUser: (key: string) => void;

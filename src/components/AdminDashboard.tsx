@@ -140,9 +140,25 @@ export default function AdminDashboard({
     }
   }, [users, selectedKey, clientKey]);
 
-  const notify = (message: string) => {
+  const pendingUpdates = useRef(new Set<Promise<void>>());
+  const showToast = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast((cur) => (cur === message ? null : cur)), 4000);
+  };
+  const notify = (message: string) => {
+    const pending = [...pendingUpdates.current];
+    if (!pending.length) { showToast(message); return; }
+    showToast("Saving changes…");
+    void Promise.allSettled(pending).then((results) => {
+      if (results.every((result) => result.status === "fulfilled")) showToast(message);
+    });
+  };
+  const updateWithConfirmation: AdminOps["onUpdateUser"] = (...args) => {
+    const task = Promise.resolve().then(() => onUpdateUser(...args));
+    pendingUpdates.current.add(task);
+    void task.catch((error: unknown) => {
+      window.alert(`The change was not confirmed: ${error instanceof Error ? error.message : "Unknown error"}. Reload the directory before trying again.`);
+    }).finally(() => pendingUpdates.current.delete(task));
   };
 
   /* ---------------- Support inbox notifications ---------------- */
@@ -209,7 +225,7 @@ export default function AdminDashboard({
     users,
     identity,
     approvals,
-    onUpdateUser,
+    onUpdateUser: updateWithConfirmation,
     onCreateUser,
     onDeleteCustomUser,
     onImpersonateUser,

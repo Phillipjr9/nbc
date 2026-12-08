@@ -9,6 +9,8 @@ import {
 } from "../banking/bankingTypes";
 import { AdminIdentity } from "../banking/adminOps";
 import { signInSuperAdmin } from "../lib/secureAdminAuth";
+import { activateCustomer, signInCustomer } from "../lib/secureCustomerAuth";
+import type { VersionedProfile } from "../lib/authorizedProfileApi";
 import { normalizeCredentialInput, resolveSignIn } from "../banking/signInResolution";
 import { ArrowRight, LockIcon } from "./icons";
 import { signInWithEmail, resetPassword as supabaseResetPassword } from "../lib/supabaseAuth";
@@ -22,6 +24,7 @@ type LoginPageProps = {
   onNavigate: (route: PageRoute) => void;
   onSelectPersona: (persona: "personal" | "business" | "wealth") => void;
   onSignInCustom: (profile: BankUserProfile) => void;
+  onSignInSecureCustomer: (profile: VersionedProfile) => void;
   /** Signs an administrator in and opens the back-office console. */
   onSignInAdmin: (identity: AdminIdentity) => void;
   onResetCustomPassword: (email: string, newPassword: string) => boolean;
@@ -33,6 +36,7 @@ export function LoginPage({
   onNavigate,
   onSelectPersona,
   onSignInCustom,
+  onSignInSecureCustomer,
   onResetCustomPassword,
 }: LoginPageProps) {
   const [email, setEmail] = useState("");
@@ -48,6 +52,9 @@ export function LoginPage({
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState("");
   const [resetMode, setResetMode] = useState(false);
+  const [activationMode, setActivationMode] = useState(false);
+  const [activationStatus, setActivationStatus] = useState("");
+  const [activationPending, setActivationPending] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
   const [resetNewPwd, setResetNewPwd] = useState("");
   const [resetStatus, setResetStatus] = useState("");
@@ -97,6 +104,17 @@ export function LoginPage({
 
     if (!cleanEmail || !pass) {
       setError("Please enter your email and password.");
+      return;
+    }
+
+    if (isSupabaseConfigured) {
+      try {
+        const profile = await signInCustomer(cleanEmail, pass);
+        setPassword("");
+        onSignInSecureCustomer(profile);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to sign in.");
+      }
       return;
     }
 
@@ -243,13 +261,39 @@ export function LoginPage({
     }, 1000);
   };
 
+  if (activationMode) {
+    return (
+      <div className="nbc-container max-w-[500px] py-16">
+        <h1 className="text-2xl font-bold text-nbc-navy">Activate online access</h1>
+        <p className="mt-2 text-sm">Use the email address on your existing profile. Confirm the email before signing in.</p>
+        <form className="mt-5 space-y-4" onSubmit={(event) => {
+          event.preventDefault();
+          if (activationPending) return;
+          setActivationPending(true);
+          setActivationStatus("");
+          void activateCustomer(email, password, `${window.location.origin}/#/login`).then(() => {
+            setPassword("");
+            setActivationStatus("If the address can be registered, a confirmation email will be sent. Check your inbox.");
+          }).catch((err: unknown) => setActivationStatus(err instanceof Error ? err.message : "Unable to activate access."))
+            .finally(() => setActivationPending(false));
+        }}>
+          <label className="block text-sm">Email address<input type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className="mt-1 block w-full rounded border p-3" /></label>
+          <label className="block text-sm">Choose a password<input type="password" required minLength={8} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="mt-1 block w-full rounded border p-3" /></label>
+          <button disabled={activationPending} className="rounded bg-nbc-navy px-4 py-3 font-semibold text-white">Send confirmation</button>
+          <button type="button" className="ml-4 underline" onClick={() => { setActivationMode(false); setPassword(""); setActivationStatus(""); }}>Back to sign in</button>
+          {activationStatus && <p role="status" className="text-sm">{activationStatus}</p>}
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-[#f8f6f1] py-12 sm:py-16">
       <div className="nbc-container max-w-[1000px]">
         {/* Universal sign-in — the credential decides where you land */}
         <div className="mb-6 rounded-[6px] border border-[#e5e2da] bg-white px-4 py-3 text-[13px] leading-[19px] text-[#565656]">
           <strong className="font-semibold text-nbc-navy">One sign-in for every client.</strong> Enter your email and
-          password to authenticate the account, then confirm the saved security PIN to complete the session.
+          password to authenticate the account.{!isSupabaseConfigured && " Then confirm your security PIN."}
         </div>
 
         <div className="grid gap-8 lg:grid-cols-12">
@@ -261,7 +305,7 @@ export function LoginPage({
               Sign in to your account
             </h1>
             <p className="mt-1.5 text-[14.5px] leading-[22px] text-[#565656]">
-              Use your account email and password to authenticate the profile. Your security PIN is verified after that in a separate confirmation step.
+              Use your account email and password to authenticate the profile.{!isSupabaseConfigured && " Your security PIN is verified after that in a separate confirmation step."}
             </p>
 
             {!resetMode ? (
@@ -327,6 +371,9 @@ export function LoginPage({
                   >
                     Forgot your password?
                   </button>
+                  {isSupabaseConfigured && <button type="button" className="font-medium text-[#1572C5] underline" onClick={() => { setActivationMode(true); setPassword(""); }}>
+                    Activate existing profile
+                  </button>}
                 </div>
 
                 {error && (
