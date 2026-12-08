@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import AdminDashboard from "../components/AdminDashboard";
+import AdminTransactions from "../components/admin/AdminTransactions";
 import ClientWorkspace, { CLIENT_TABS } from "../components/admin/ClientWorkspace";
 import { INITIAL_PROFILES, INITIAL_BANK_CONFIG } from "../banking/bankingTypes";
 import type { GlobalBankConfig } from "../banking/bankingTypes";
@@ -73,6 +74,15 @@ const dashboardProps = {
 };
 
 describe("back-office navigation", () => {
+  it("keeps the desktop ledger wide inside a keyboard-accessible horizontal scroller", () => {
+    const markup = renderToStaticMarkup(<AdminTransactions ops={ops} selectedKey="personal" onSelectKey={vi.fn()} onOpenTab={vi.fn()} />);
+    expect(markup).toContain('aria-label="Master ledger table, scroll horizontally for all columns"');
+    expect(markup).toContain('tabindex="0"');
+    expect(markup).toContain('overflow-x-auto');
+    expect(markup).toContain('min-w-[1040px]');
+    expect(markup).toContain('md:hidden'); // the mobile card view remains available
+  });
+
   it("offers client-owned pages only inside a client file", () => {
     const markup = renderToStaticMarkup(<AdminDashboard {...dashboardProps} />);
 

@@ -949,9 +949,11 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
           ))}
         </ul>
 
-        {/* Desktop table */}
-        <div className="hidden md:block">
-          <table className="w-full table-fixed text-left text-[13px]">
+        {/* Keep the description readable when the client workspace is narrow.
+            The surrounding region scrolls instead of squeezing fixed columns. */}
+        <p className="hidden px-4 pt-2 text-[11px] text-[#666] md:block">Scroll horizontally to see all ledger columns.</p>
+        <div className="hidden max-w-full overflow-x-auto md:block" role="region" aria-label="Master ledger table, scroll horizontally for all columns" tabIndex={0}>
+          <table className="w-full min-w-[1040px] table-fixed text-left text-[13px]">
             <thead className="border-b border-[#e5e2da] bg-[#faf9f6] text-[11px] uppercase tracking-wide text-[#565656]">
               <tr>
                 <th className="w-[92px] px-3 py-2.5">Date</th>
