@@ -1,7 +1,7 @@
--- NOT YET DEPLOYED: profile access API. Direct table grants remain revoked.
--- The frontend integration and customer operations need end-to-end testing
--- before live rollout. Email verification must remain enabled, and a working
--- email provider and redirect allowlist are required for customer activation.
+-- Applied to the connected Supabase project as secure_profile_access_api.
+-- Direct table grants remain revoked. Frontend integration and customer
+-- operations need end-to-end testing before live rollout. Email verification
+-- must remain enabled, and customer activation requires working email delivery.
 -- Whole-document updates use a version check; callers must handle conflicts.
 
 create schema if not exists private;
@@ -78,18 +78,25 @@ begin
   if not public.is_superadmin() then
     raise exception 'Not authorized' using errcode = '42501';
   end if;
-  if p_id is null or p_expected_version is null or jsonb_typeof(p_profile) <> 'object'
-     or nullif(trim(p_profile->>'email'), '') is null
-     or nullif(trim(p_profile->>'full_name'), '') is null
+  if p_id is null or p_expected_version is null or jsonb_typeof(p_profile) is distinct from 'object'
+     or (p_profile ? 'email' and nullif(trim(p_profile->>'email'), '') is null)
+     or (p_profile ? 'full_name' and nullif(trim(p_profile->>'full_name'), '') is null)
      or jsonb_typeof(p_profile->'profile_data') is distinct from 'object' then
     raise exception 'Invalid profile or version' using errcode = '22023';
   end if;
-  update public.profiles set email = trim(p_profile->>'email'), full_name = p_profile->>'full_name',
-    role_label = p_profile->>'role_label', account_kind = p_profile->>'account_kind',
-    status = p_profile->>'status', member_since = p_profile->>'member_since',
-    branch_name = p_profile->>'branch_name', advisor_name = p_profile->>'advisor_name',
-    profile_data = ((p_profile->'profile_data') - 'password' - 'pin') ||
-      jsonb_strip_nulls(jsonb_build_object('password', profile_data->'password', 'pin', profile_data->'pin'))
+  update public.profiles set
+    email = case when p_profile ? 'email' then trim(p_profile->>'email') else email end,
+    full_name = case when p_profile ? 'full_name' then p_profile->>'full_name' else full_name end,
+    role_label = case when p_profile ? 'role_label' then p_profile->>'role_label' else role_label end,
+    account_kind = case when p_profile ? 'account_kind' then p_profile->>'account_kind' else account_kind end,
+    status = case when p_profile ? 'status' then p_profile->>'status' else status end,
+    member_since = case when p_profile ? 'member_since' then p_profile->>'member_since' else member_since end,
+    branch_name = case when p_profile ? 'branch_name' then p_profile->>'branch_name' else branch_name end,
+    advisor_name = case when p_profile ? 'advisor_name' then p_profile->>'advisor_name' else advisor_name end,
+    -- The browser sends only deliberately changed top-level fields. Retain
+    -- untouched raw JSON (including legacy credentials) exactly as stored.
+    profile_data = coalesce(profile_data, '{}'::jsonb) ||
+      ((p_profile->'profile_data') - 'password' - 'pin')
     where id = p_id and access_version = p_expected_version returning * into v_row;
   if not found then
     raise exception 'Profile changed or no longer exists; reload before saving' using errcode = '40001';

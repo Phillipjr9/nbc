@@ -1,5 +1,6 @@
 import type { BankUserProfile } from "../banking/bankingTypes";
 import { profileFromRow } from "./profileSync";
+import { stableStringify } from "./stableStringify";
 import { isSupabaseConfigured, supabase } from "./supabase";
 
 /** Client for the staged profile-access-api.sql migration.
@@ -72,13 +73,52 @@ export async function updateOwnContact(current: VersionedProfile, patch: Custome
   return updated;
 }
 
+export type InternalTransferRequest = {
+  requestId: string;
+  expectedVersion: number;
+  sourceId: string;
+  destinationId: string;
+  amount: number;
+  memo: string;
+};
+
+/** Reuse requestId and every other parameter after an uncertain response. */
+export async function transferOwnFunds(current: VersionedProfile, request: InternalTransferRequest): Promise<VersionedProfile> {
+  const rows = await call("customer_internal_transfer", {
+    p_request_id: request.requestId, p_expected_version: request.expectedVersion,
+    p_source_id: request.sourceId, p_destination_id: request.destinationId,
+    p_amount: request.amount, p_memo: request.memo,
+  });
+  if (!Array.isArray(rows) || rows.length !== 1) throw new Error("Invalid profile response.");
+  const updated = unpack(rows[0]);
+  if (updated.id !== current.id) throw new Error("The server returned the wrong profile.");
+  return updated;
+}
+
 export async function createAdminProfile(profile: BankUserProfile): Promise<VersionedProfile> {
   return unpack(await call("admin_profile_create", { p_profile: payload(profile) }));
 }
 
 export async function updateAdminProfile(current: VersionedProfile, next: BankUserProfile): Promise<VersionedProfile> {
+  // The UI normalizes old documents for display. Only send fields explicitly
+  // changed by the operator; writing normalized defaults for untouched fields
+  // could otherwise erase or alter legacy data.
+  const oldValues = current.profile as unknown as Record<string, unknown>;
+  const newValues = next as unknown as Record<string, unknown>;
+  const changes: Record<string, unknown> = {};
+  for (const key of Object.keys(newValues)) {
+    if (key === "password" || key === "pin") continue;
+    if (stableStringify(oldValues[key]) !== stableStringify(newValues[key])) changes[key] = newValues[key] ?? null;
+  }
+  const oldMetadata = payload(current.profile);
+  const newMetadata = payload(next);
+  const metadataChanges: Record<string, unknown> = {};
+  for (const key of ["email", "full_name", "role_label", "account_kind", "status", "member_since", "branch_name", "advisor_name"] as const) {
+    if (oldMetadata[key] !== newMetadata[key]) metadataChanges[key] = newMetadata[key] ?? null;
+  }
   return unpack(await call("admin_profile_update", {
-    p_id: current.id, p_expected_version: current.version, p_profile: payload(next),
+    p_id: current.id, p_expected_version: current.version,
+    p_profile: { ...metadataChanges, profile_data: changes },
   }));
 }
 

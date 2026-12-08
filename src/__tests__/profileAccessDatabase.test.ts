@@ -75,7 +75,9 @@ describe("profile access database API", () => {
       const adminList = (await db.query<{ profile_data: Record<string, unknown> }>("select * from public.admin_profiles_read()")).rows;
       expect(adminList[0].profile_data).not.toHaveProperty("password");
       expect(adminList[0].profile_data).not.toHaveProperty("pin");
-      const updated = (await db.query<{ access_version: number; profile_data: Record<string, unknown> }>("select * from public.admin_profile_update($1,$2,$3::jsonb)", [created.id, contact.access_version, doc])).rows[0];
+      const updated = (await db.query<{ access_version: number; profile_data: Record<string, unknown> }>("select * from public.admin_profile_update($1,$2,$3::jsonb)", [created.id, contact.access_version, JSON.stringify({ profile_data: { notes: "saved" } })])).rows[0];
+      expect(updated.profile_data.city).toBe("Montreal");
+      expect(updated.profile_data.notes).toBe("saved");
       expect(updated.profile_data).not.toHaveProperty("password");
       await db.exec("reset role");
       const actual = (await db.query<{ profile_data: Record<string, unknown> }>("select profile_data from public.profiles where id=$1", [created.id])).rows[0];

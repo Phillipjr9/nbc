@@ -28,6 +28,11 @@ describe("authorized profile API", () => {
     expect(rpc).toHaveBeenCalledOnce();
     expect(rpc).toHaveBeenCalledWith("admin_profile_update", expect.objectContaining({ p_id: "profile-id", p_expected_version: 7 }));
   });
+  it("sends only explicitly changed profile fields and metadata", async () => {
+    rpc.mockResolvedValue({ data: row, error: null });
+    await updateAdminProfile({ id: "profile-id", version: 7, profile }, { ...profile, notes: "New note", password: "not sent" });
+    expect(rpc).toHaveBeenCalledWith("admin_profile_update", { p_id: "profile-id", p_expected_version: 7, p_profile: { profile_data: { notes: "New note" } } });
+  });
   it("sends the read version with delete", async () => {
     rpc.mockResolvedValue({ data: null, error: null });
     await deleteAdminProfile({ id: "profile-id", version: 7, profile });

@@ -23,6 +23,7 @@ describe("connected customer login", () => {
     await waitFor(() => expect(onSecure).toHaveBeenCalledWith(record));
     expect(secureSignIn).toHaveBeenCalledWith("client@example.test", "password");
     expect(onLegacy).not.toHaveBeenCalled();
+    expect(screen.queryByText(/security PIN/i)).toBeNull();
   });
   it("does not fall back to cached credentials on failed server authentication", async () => {
     secureSignIn.mockRejectedValue(new Error("Unable to sign in."));
