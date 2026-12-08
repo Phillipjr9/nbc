@@ -7,7 +7,8 @@ import {
   PageRoute,
   PersonaId,
 } from "../banking/bankingTypes";
-import { ADMIN_ACCOUNTS, AdminIdentity, authenticateAdmin } from "../banking/adminOps";
+import { AdminIdentity } from "../banking/adminOps";
+import { signInSuperAdmin } from "../lib/secureAdminAuth";
 import { normalizeCredentialInput, resolveSignIn } from "../banking/signInResolution";
 import { ArrowRight, LockIcon } from "./icons";
 import { signInWithEmail, resetPassword as supabaseResetPassword } from "../lib/supabaseAuth";
@@ -32,7 +33,6 @@ export function LoginPage({
   onNavigate,
   onSelectPersona,
   onSignInCustom,
-  onSignInAdmin,
   onResetCustomPassword,
 }: LoginPageProps) {
   const [email, setEmail] = useState("");
@@ -146,7 +146,7 @@ export function LoginPage({
     }
 
     if (resolution.type === "admin") {
-      onSignInAdmin(resolution.identity);
+      setError("Use the administration sign-in page.");
       return;
     }
 
@@ -571,14 +571,16 @@ export function AdminLoginPage({
   const [passcode, setPasscode] = useState("");
   const [error, setError] = useState("");
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const result = authenticateAdmin(empId, passcode);
-    if (!result.ok) {
-      setError(result.error);
-      return;
+    setError("");
+    try {
+      const account = await signInSuperAdmin(empId, passcode);
+      setPasscode("");
+      onAuthenticated({ name: account.email, email: account.email, role: "superadmin" });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to sign in as administrator.");
     }
-    onAuthenticated(result.identity);
   };
 
   return (
@@ -632,42 +634,6 @@ export function AdminLoginPage({
               Sign in to Administration
             </button>
           </form>
-
-          {/* Provisioned administrator accounts */}
-          <div className="mt-5 rounded-[6px] border border-[#e5e2da] bg-[#fcfbf8] p-4">
-            <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#565656]">
-              Provisioned administrator accounts
-            </p>
-            <ul className="mt-2 divide-y divide-[#ececec] text-[12.5px]">
-              {ADMIN_ACCOUNTS.map((a) => (
-                <li key={a.email} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                  <span className="min-w-0">
-                    <span className="block truncate font-semibold text-[#121212]">{a.name}</span>
-                    <span className="block truncate font-mono text-[11.5px] text-[#777]">{a.email}</span>
-                  </span>
-                  <span className="flex flex-none items-center gap-2">
-                    <code className="rounded bg-white px-2 py-0.5 font-mono text-[11.5px] text-[#121212] ring-1 ring-[#e0dcd2]">
-                      {a.password}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEmpId(a.email);
-                        setPasscode(a.password);
-                        setError("");
-                      }}
-                      className="rounded-full border border-[#c9c3b6] px-2.5 py-1 text-[11px] font-semibold text-nbc-navy transition hover:border-nbc-navy"
-                    >
-                      Use
-                    </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-2 text-[11px] leading-[16px] text-[#777]">
-              Choose an account to fill the form, then sign in. Your access level is set by the account.
-            </p>
-          </div>
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#efefef] pt-4 text-[13px]">
             <button

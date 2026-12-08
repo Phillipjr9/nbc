@@ -119,7 +119,7 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
   const patchAccount = (id: string, changes: Partial<NewClientAccountInput>) =>
     setForm((f) => ({ ...f, accounts: f.accounts.map((a) => (a.id === id ? { ...a, ...changes } : a)) }));
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError("");
     if (!form.fullName.trim() || !form.email.trim()) {
@@ -135,7 +135,12 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
       return;
     }
     const profile = buildManagedProfile(form);
-    ops.onCreateUser(profile);
+    try {
+      await ops.onCreateUser(profile);
+    } catch {
+      setFormError("The client could not be saved. Check the connection and your access, then try again.");
+      return;
+    }
     ops.notify(`${profile.fullName} created with ${profile.accounts.length} account(s).`);
     setCreating(false);
     setForm(initialNewClient());
@@ -609,10 +614,14 @@ export default function AdminClients({ ops, selectedKey, onSelectKey, onOpenTab,
                   {!u.builtIn && (
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         if (window.confirm(`Delete the profile for ${u.profile.fullName}? This cannot be undone.`)) {
-                          ops.onDeleteCustomUser(u.profile.email);
-                          ops.notify("Client profile deleted.");
+                          try {
+                            await ops.onDeleteCustomUser(u.profile.email);
+                            ops.notify("Client profile deleted.");
+                          } catch {
+                            ops.notify("Client profile was not deleted. Check the connection and your access.");
+                          }
                         }
                       }}
                       className="rounded-full bg-rose-100 px-2.5 py-1 text-[11.5px] font-semibold text-rose-700 hover:bg-rose-200"

@@ -34,7 +34,7 @@ import ProductPages from "./components/ProductPages";
 import SearchDialog from "./components/SearchDialog";
 import { AdviceSection, HelpSection, Hero, PromoSection, ServicesSection } from "./components/Sections";
 import SupportPages from "./components/SupportPages";
-import { fetchProfileByEmail, fetchProfiles, profileFromRow, upsertProfile } from "./lib/profileSync";
+import { fetchProfileByEmail, fetchProfiles, profileFromRow, upsertProfile, insertProfile, deleteProfile } from "./lib/profileSync";
 import { subscribeToProfileChanges } from "./lib/profileRealtime";
 import { ensureProfileShape, isPersistableProfile } from "./lib/profileNormalize";
 import {
@@ -52,14 +52,13 @@ import {
   type SupportThreadState,
 } from "./lib/supportRemote";
 import { stableStringify } from "./lib/stableStringify";
-import { isSupabaseConfigured } from "./lib/supabase";
+import { isSupabaseConfigured, supabase } from "./lib/supabase";
 
 const STORAGE_PROFILES_KEY = "nbc_profiles_v1";
 const STORAGE_CUSTOM_KEY = "nbc_custom_profiles_v1";
 const STORAGE_SESSION_KEY = "nbc_active_session_v1";
 const STORAGE_COOKIE_CONSENT_KEY = "nbc_cookie_consent_v1";
 const STORAGE_SESSION_COOKIE_KEY = "nbc_active_session_cookie_v1";
-const STORAGE_ADMIN_AUTH_KEY = "nbc_admin_session_v1";
 const STORAGE_CONFIG_KEY = "nbc_bank_config_v1";
 const STORAGE_AUDIT_KEY = "nbc_audit_logs_v1";
 
@@ -554,28 +553,31 @@ export default function App() {
     const cookieConsentValue = readCookie(STORAGE_COOKIE_CONSENT_KEY);
     return localConsent ?? cookieConsentValue === "accepted";
   });
-  const [adminAuth, setAdminAuth] = useState<boolean>(() =>
-    loadStored<boolean>(STORAGE_ADMIN_AUTH_KEY, false)
-  );
+  // A browser-storage flag is not proof of an authenticated admin session.
+  const [adminAuth, setAdminAuth] = useState(false);
   const [bankConfig, setBankConfig] = useState<GlobalBankConfig>(() =>
     loadStored(STORAGE_CONFIG_KEY, INITIAL_BANK_CONFIG)
   );
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(() =>
     loadStored(STORAGE_AUDIT_KEY, INITIAL_AUDIT)
   );
-  const [adminIdentity, setAdminIdentity] = useState<AdminIdentity | null>(() =>
-    loadStored<AdminIdentity | null>("nbc_admin_identity_v1", null)
-  );
+  const [adminIdentity, setAdminIdentity] = useState<AdminIdentity | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(() =>
     loadStored<ApprovalRequest[]>("nbc_approvals_v1", [])
   );
   const [impersonating, setImpersonating] = useState(false);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem("nbc_admin_identity_v1", JSON.stringify(adminIdentity));
-    } catch {}
-  }, [adminIdentity]);
+    if (!isSupabaseConfigured) return;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        setAdminAuth(false);
+        setAdminIdentity(null);
+        setImpersonating(false);
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, []);
 
   useEffect(() => {
     try {
@@ -643,14 +645,6 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_ADMIN_AUTH_KEY, JSON.stringify(adminAuth));
-    } catch {
-      // ignore
-    }
-  }, [adminAuth]);
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(bankConfig));
     } catch {
       // ignore
@@ -697,8 +691,8 @@ export default function App() {
   };
 
   useEffect(() => {
-    if ((route.kind === "admin-login" || route.kind === "admin") && !(adminAuth && adminIdentity)) {
-      navigate({ kind: "home" });
+    if (route.kind === "admin" && !(adminAuth && adminIdentity)) {
+      navigate({ kind: "admin-login" });
     }
   }, [route.kind, adminAuth, adminIdentity]);
 
@@ -1004,6 +998,7 @@ export default function App() {
           rememberServerProfile(next);
         } catch (error) {
           console.warn("Supabase profile upsert failed:", error);
+          window.alert("The profile change was not saved to the database. Refresh before making more changes.");
         }
       })();
     }
@@ -1099,7 +1094,9 @@ export default function App() {
     openDashboardForProfile(newProfile);
   };
 
-  const handleAdminCreateUser = (newProfile: BankUserProfile) => {
+  const handleAdminCreateUser = async (newProfile: BankUserProfile) => {
+    await insertProfile(newProfile);
+    rememberServerProfile(newProfile);
     setCustomProfiles((prev) => {
       const filtered = prev.filter((p) => p.email.toLowerCase() !== newProfile.email.toLowerCase());
       return [newProfile, ...filtered];
@@ -1107,7 +1104,9 @@ export default function App() {
     appendAudit("USER_PROVISIONED", `Provisioned ${newProfile.roleLabel} client "${newProfile.fullName}"`, "info");
   };
 
-  const handleDeleteCustomUser = (email: string) => {
+  const handleDeleteCustomUser = async (email: string) => {
+    await deleteProfile(email);
+    serverSigRef.current.delete(email.toLowerCase());
     setCustomProfiles((prev) => prev.filter((p) => p.email.toLowerCase() !== email.toLowerCase()));
     if (activeProfileKey?.toLowerCase() === email.toLowerCase()) {
       setActiveProfileKey(null);
@@ -1255,6 +1254,7 @@ export default function App() {
   };
 
   const handleAdminSignOut = () => {
+    if (isSupabaseConfigured) void supabase.auth.signOut();
     setAdminAuth(false);
     setAdminIdentity(null);
     appendAudit("ADMIN_SIGNOUT", "Administrator session ended", "info", adminIdentity?.name ?? "Administration");
@@ -1322,6 +1322,10 @@ export default function App() {
       )}
 
       {isDedicatedAdminDashboard ? (
+        <>
+        <div role="alert" className="bg-amber-100 px-4 py-3 text-center text-sm text-amber-950">
+          Testing only: database profile access is not yet restored. Client data may be incomplete and changes may not be saved.
+        </div>
         <AdminDashboard
           users={allManagedUsers}
           identity={adminIdentity}
@@ -1350,6 +1354,7 @@ export default function App() {
           onGoPublicSite={() => navigate({ kind: "home" })}
           onSignOut={handleAdminSignOut}
         />
+        </>
       ) : isDedicatedPersonalDashboard && personalPageProfile ? (
         <ErrorBoundary label="personal dashboard" onReset={() => setRoute({ kind: "personal-dashboard" })}>
           <Dashboard

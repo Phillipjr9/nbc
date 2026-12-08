@@ -1,6 +1,19 @@
 # Security hardening — leaked Supabase key, RLS, split of trust
 
-Status: **the browser no longer holds a privileged key** (done, deployed and
+> **Current containment update:** Direct `anon` and `authenticated` access to
+> `public.profiles` has been revoked and RLS is enabled in the connected project.
+> A separately authorized, read-only profile-directory function exists, but the
+> application does not call it. These measures do not restore the super-admin
+> console: the current console still uses browser-side demo credentials and
+> stores profile passwords and PINs in profile data. Admin reads, edits, deletes,
+> support and financial operations need authenticated, server-authorized and
+> tested implementations before database access is reopened. Existing app sync
+> errors can otherwise leave changes only in browser storage. See
+> `supabase/hardening/restrict-profile-access.sql` and
+> `supabase/hardening/admin-profile-directory.sql`. The historical notes below
+> describe the earlier state and should not be mistaken for the current one.
+
+Historical status: **the browser no longer holds a privileged key** (done, deployed and
 verified). The leaked `service_role` JWT still works until the JWT secret is
 rotated — that one step needs the Supabase dashboard, because the Management API
 endpoint for it is not exposed to the Supabase connector.
