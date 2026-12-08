@@ -27,6 +27,7 @@ describe("profile access database API", () => {
         insert into private.superadmins values ('00000000-0000-0000-0000-000000000001');
       `);
       await db.exec(readFileSync("supabase/hardening/profile-access-api.sql", "utf8"));
+      await db.exec(readFileSync("supabase/hardening/optimize-admin-profile-read.sql", "utf8"));
       const jwt = (id: string) => db.query("select set_config('request.jwt.claim.sub',$1,false)", [id]);
       const admin = "00000000-0000-0000-0000-000000000001";
       const owner = "00000000-0000-0000-0000-000000000002";
@@ -75,6 +76,7 @@ describe("profile access database API", () => {
       const adminList = (await db.query<{ profile_data: Record<string, unknown> }>("select * from public.admin_profiles_read()")).rows;
       expect(adminList[0].profile_data).not.toHaveProperty("password");
       expect(adminList[0].profile_data).not.toHaveProperty("pin");
+      expect(adminList[0].profile_data).toHaveProperty("city", "Montreal");
       const updated = (await db.query<{ access_version: number; profile_data: Record<string, unknown> }>("select * from public.admin_profile_update($1,$2,$3::jsonb)", [created.id, contact.access_version, JSON.stringify({ profile_data: { notes: "saved" } })])).rows[0];
       expect(updated.profile_data.city).toBe("Montreal");
       expect(updated.profile_data.notes).toBe("saved");
