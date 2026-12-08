@@ -1,3 +1,4 @@
+import { AdminProfileLoadError } from "./adminLoadError";
 import type { BankUserProfile } from "../banking/bankingTypes";
 import { profileFromRow } from "./profileSync";
 import { stableStringify } from "./stableStringify";
@@ -52,9 +53,20 @@ async function call(name: string, args?: Record<string, unknown>): Promise<unkno
 }
 
 export async function readAdminProfiles(): Promise<VersionedProfile[]> {
-  const rows = await call("admin_profiles_read");
-  if (!Array.isArray(rows)) throw new Error("Invalid profile response.");
-  return rows.map(unpack);
+  let rows: unknown;
+  try {
+    rows = await call("admin_profiles_read");
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+    if (code === "42501" || code === "PGRST301" || code === "PGRST302") throw new AdminProfileLoadError("access");
+    throw new AdminProfileLoadError("service");
+  }
+  try {
+    if (!Array.isArray(rows)) throw new Error("Invalid profile response.");
+    return rows.map(unpack);
+  } catch {
+    throw new AdminProfileLoadError("response");
+  }
 }
 
 export async function readOwnProfile(): Promise<VersionedProfile | null> {

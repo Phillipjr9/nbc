@@ -35,6 +35,7 @@ import { ArrowRight, LockIcon } from "./icons";
 
 type Props = {
   loadStatus?: "loading" | "ready" | "error";
+  loadError?: string;
   onReloadProfiles?: () => void;
   users: AdminOps["users"];
   identity: AdminOps["identity"];
@@ -96,6 +97,7 @@ const NAV_GROUPS: { title: string; items: { id: AdminSectionId; label: string; h
 
 export default function AdminDashboard({
   loadStatus = "ready",
+  loadError,
   onReloadProfiles,
   users,
   identity,
@@ -538,6 +540,7 @@ export default function AdminDashboard({
         {loadStatus !== "ready" ? (
           <div role={loadStatus === "error" ? "alert" : "status"} className="rounded-[6px] border border-[#e5e2da] bg-white p-6 text-sm text-nbc-navy">
             {loadStatus === "loading" ? "Loading client files…" : "Could not load client files. No client data has been changed."}
+            {loadStatus === "error" && loadError && <p className="mt-2">{loadError}</p>}
             {loadStatus === "error" && onReloadProfiles && <button type="button" className="ml-3 underline" onClick={onReloadProfiles}>Retry</button>}
           </div>
         ) : <>

@@ -1,3 +1,4 @@
+import { adminLoadFailureMessage } from "./lib/adminLoadError";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AuditLogEntry,
@@ -562,6 +563,7 @@ export default function App() {
   // Protected profile documents live only in memory, never in browser storage.
   const [adminRows, setAdminRows] = useState<VersionedProfile[]>([]);
   const [adminLoadStatus, setAdminLoadStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [adminLoadError, setAdminLoadError] = useState("");
   const adminStoreRef = useRef<AdminProfileStore | null>(null);
   const [customerRow, setCustomerRow] = useState<VersionedProfile | null>(null);
   const customerRowRef = useRef<VersionedProfile | null>(null);
@@ -1263,10 +1265,11 @@ export default function App() {
     const store = new AdminProfileStore({ read: readAdminProfiles, create: createAdminProfile, update: updateAdminProfile, remove: deleteAdminProfile }, setAdminRows);
     adminStoreRef.current = store;
     setAdminLoadStatus("loading");
+    setAdminLoadError("");
     void store.load().then(() => {
       if (adminStoreRef.current === store) setAdminLoadStatus("ready");
-    }).catch(() => {
-      if (adminStoreRef.current === store) setAdminLoadStatus("error");
+    }).catch((error) => {
+      if (adminStoreRef.current === store) { setAdminLoadError(adminLoadFailureMessage(error)); setAdminLoadStatus("error"); }
     });
     setAdminIdentity(identity);
     setAdminAuth(true);
@@ -1440,12 +1443,14 @@ export default function App() {
       {isDedicatedAdminDashboard ? (
         <AdminDashboard
           loadStatus={adminLoadStatus}
+          loadError={adminLoadError}
           onReloadProfiles={() => {
             const store = adminStoreRef.current;
             if (!store) return;
             setAdminLoadStatus("loading");
+            setAdminLoadError("");
             void store.load().then(() => { if (adminStoreRef.current === store) setAdminLoadStatus("ready"); })
-              .catch(() => { if (adminStoreRef.current === store) setAdminLoadStatus("error"); });
+              .catch((error) => { if (adminStoreRef.current === store) { setAdminLoadError(adminLoadFailureMessage(error)); setAdminLoadStatus("error"); } });
           }}
           users={allManagedUsers}
           identity={adminIdentity}
