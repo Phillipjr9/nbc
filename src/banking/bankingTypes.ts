@@ -361,6 +361,8 @@ export type BankUserProfile = {
   messages?: ClientMessage[];
   closedReason?: string;
   accounts: BankAccount[];
+  /** Closed account details and linked objects remain available for review. */
+  closedAccounts?: { account: BankAccount; cards: BankCard[]; goals: SavingsGoal[]; closedAt: string }[];
   transactions: Transaction[];
   payees: Payee[];
   recipients: Recipient[];

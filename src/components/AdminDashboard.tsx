@@ -166,6 +166,7 @@ export default function AdminDashboard({
     void task.catch((error: unknown) => {
       window.alert(`The change was not confirmed: ${error instanceof Error ? error.message : "Unknown error"}. Reload the directory before trying again.`);
     }).finally(() => pendingUpdates.current.delete(task));
+    return task;
   };
 
   /* ---------------- Support inbox notifications ---------------- */

@@ -447,7 +447,7 @@ export const generateCardNumber = (accent: BankCard["accent"]): string => {
 };
 
 export const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
-export const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
+export const newId = (prefix: string) => `${prefix}-${globalThis.crypto.randomUUID()}`;
 /**
  * Today's ledger date in the user's own timezone.
  * `toISOString()` returns the UTC day, which is a day behind for every country
@@ -710,12 +710,28 @@ export function applyAdminTransaction(
 }
 
 export function closeAccount(profile: BankUserProfile, accountId: string): BankUserProfile {
+  const matches = profile.accounts.filter((a) => a.id === accountId);
+  if (matches.length !== 1 || profile.accounts.length <= 1) throw new Error("The account cannot be uniquely identified or is the last active account.");
+  const account = matches[0];
+  if (account.balance !== 0) throw new Error("Transfer or settle the balance before closing this account.");
+  if ((profile.transactions ?? []).some((tx) => tx.accountId === accountId && tx.status === "Pending")) {
+    throw new Error("Resolve pending transactions before closing this account.");
+  }
+  if (profile.closedAccounts !== undefined && !Array.isArray(profile.closedAccounts)) throw new Error("Closed account history is invalid; no changes were made.");
+  if ((profile.closedAccounts ?? []).some((entry) => entry.account?.id === accountId)) throw new Error("This account already exists in closed account history.");
   return {
     ...profile,
+    closedAccounts: [...(profile.closedAccounts ?? []), {
+      account,
+      cards: profile.cards.filter((c) => c.linkedAccountId === accountId),
+      goals: profile.goals.filter((g) => g.linkedAccountId === accountId),
+      closedAt: new Date().toISOString(),
+    }],
     accounts: profile.accounts.filter((a) => a.id !== accountId),
     cards: profile.cards.filter((c) => c.linkedAccountId !== accountId),
-    transactions: (profile.transactions ?? []).filter((t) => t.accountId !== accountId),
     goals: profile.goals.filter((g) => g.linkedAccountId !== accountId),
+    // Keep every ledger entry; statements and the admin ledger can still show it.
+    transactions: profile.transactions,
   };
 }
 
@@ -741,7 +757,7 @@ export function statementCsv(profile: BankUserProfile, accountId = "all") {
   ];
   const txs = (profile.transactions ?? []).filter((t) => accountId === "all" || t.accountId === accountId);
   for (const tx of txs) {
-    const acc = profile.accounts.find((a) => a.id === tx.accountId);
+    const acc = profile.accounts.find((a) => a.id === tx.accountId) ?? profile.closedAccounts?.find((c) => c.account.id === tx.accountId)?.account;
     rows.push([
       tx.date,
       acc?.name ?? tx.accountId,
@@ -768,7 +784,7 @@ export function auditCsv(logs: { timestamp: string; actor: string; action: strin
  * Month-end batch processing
  * ------------------------------------------------------------------ */
 
-export type BatchResult = { key: string; name: string; amount: number; description: string };
+export type BatchResult = { key: string; name: string; accountId: string; balance: number; amount: number; description: string };
 
 /** Posts one month of interest on every savings and investment account. */
 export function batchPostInterest(users: ManagedUserEntry[], annualRate = 0.03): BatchResult[] {
@@ -782,6 +798,8 @@ export function batchPostInterest(users: ManagedUserEntry[], annualRate = 0.03):
       out.push({
         key: u.key,
         name: u.profile.fullName,
+        accountId: acc.id,
+        balance: acc.balance,
         amount: monthly,
         description: `Monthly interest — ${acc.name}`,
       });
@@ -799,6 +817,8 @@ export function batchPostFees(users: ManagedUserEntry[], fee = 15.95): BatchResu
       out.push({
         key: u.key,
         name: u.profile.fullName,
+        accountId: acc.id,
+        balance: acc.balance,
         amount: fee,
         description: `Monthly account fee — ${acc.name}`,
       });
@@ -810,17 +830,21 @@ export function batchPostFees(users: ManagedUserEntry[], fee = 15.95): BatchResu
 /** Applies a batch result set to a profile (credit or debit). */
 export function applyBatchToProfile(
   profile: BankUserProfile,
-  items: { description: string; amount: number; type: "credit" | "debit"; accountMatch: (a: BankAccount) => boolean }[],
+  items: { description: string; amount: number; type: "credit" | "debit"; accountId: string; expectedBalance: number }[],
   actor: string
 ): BankUserProfile {
   let accounts = [...profile.accounts];
   const txs: Transaction[] = [];
   for (const item of items) {
-    const target = accounts.find(item.accountMatch);
-    if (!target) continue;
+    const matches = accounts.filter((a) => a.id === item.accountId);
+    if (matches.length !== 1 || matches[0].balance !== item.expectedBalance || !Number.isFinite(item.amount) || item.amount <= 0) {
+      throw new Error("Batch account data changed or is invalid. Reload before proceeding.");
+    }
+    const target = matches[0];
     const signed = item.type === "credit" ? Math.abs(item.amount) : -Math.abs(item.amount);
     const isDebt = target.category === "credit" || target.category === "loan";
-    const next = isDebt ? Math.max(0, target.balance - signed) : Math.max(0, target.balance + signed);
+    const next = isDebt ? target.balance - signed : target.balance + signed;
+    if (!Number.isFinite(next) || next < 0) throw new Error("A batch entry would make an account balance invalid.");
     accounts = accounts.map((a) => (a.id === target.id ? { ...a, balance: round2(next) } : a));
     txs.push({
       id: newId("tx"),
@@ -950,7 +974,8 @@ export function applyGeneratedSeries(
   const account = profile.accounts.find((a) => a.id === input.accountId);
   if (!account) return profile;
 
-  const stamped: Transaction[] = entries.map((e) => ({ ...e, accountId: account.id }));
+  // Preview IDs are deterministic; assign fresh IDs only when posting.
+  const stamped: Transaction[] = entries.map((e) => ({ ...e, id: newId("gen"), accountId: account.id }));
   let accounts = profile.accounts;
   if (input.applyBalance && input.status === "Posted") {
     const isDebt = account.category === "credit" || account.category === "loan";

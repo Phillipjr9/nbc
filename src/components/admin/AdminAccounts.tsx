@@ -283,6 +283,19 @@ export default function AdminAccounts({ ops, selectedKey, onSelectKey, onOpenTab
         </div>
       </div>
 
+      {(profile.closedAccounts?.length ?? 0) > 0 && (
+        <section className="rounded-[6px] border border-[#e5e2da] bg-white p-4" aria-label="Closed accounts">
+          <h3 className="font-bold text-nbc-navy">Closed accounts</h3>
+          <p className="mt-1 text-[12px] text-[#565656]">History and linked records are retained; closed accounts cannot be used for new activity.</p>
+          <ul className="mt-3 space-y-2">{profile.closedAccounts?.map(({ account, cards, goals, closedAt }) => (
+            <li key={account.id} className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+              <span>{account.name} · closed {closedAt.slice(0, 10)} · {cards.length} linked cards · {goals.length} linked goals</span>
+              <button type="button" onClick={() => downloadFile(`statement-closed-${todayIso()}.csv`, statementCsv(profile, account.id))} className="underline">Statement</button>
+            </li>
+          ))}</ul>
+        </section>
+      )}
+
       {/* Accounts */}
       <div className="space-y-3">
         {profile.accounts.map((acc) => {
@@ -400,7 +413,7 @@ export default function AdminAccounts({ ops, selectedKey, onSelectKey, onOpenTab
                         ops.notify("A client must keep at least one account.");
                         return;
                       }
-                      if (window.confirm(`Close ${acc.name}? Linked card, transactions and goals will be removed.`)) {
+                      if (window.confirm(`Close ${acc.name}? The account must have a zero balance and no pending transactions. Its ledger and linked records will be retained in closed account history.`)) {
                         if (ops.identity?.role !== "superadmin") {
                           ops.onRequestApproval({
                             requestedBy: ops.identity?.name ?? "Administration",

@@ -76,6 +76,7 @@ function BatchPanel({ ops, actor }: { ops: AdminPanelProps["ops"]; actor: string
   const [interestRate, setInterestRate] = useState("3");
   const [feeAmount, setFeeAmount] = useState("15.95");
   const [lastRun, setLastRun] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
   const permitted = can(ops.identity, "ops.run");
 
   const interestPreview = useMemo(
@@ -84,7 +85,8 @@ function BatchPanel({ ops, actor }: { ops: AdminPanelProps["ops"]; actor: string
   );
   const feePreview = useMemo(() => batchPostFees(ops.users, Number(feeAmount)), [ops.users, feeAmount]);
 
-  const run = (kind: "interest" | "fees") => {
+  const run = async (kind: "interest" | "fees") => {
+    if (running) return;
     if (!permitted) {
       ops.notify("Your role cannot run batch jobs.");
       return;
@@ -98,30 +100,33 @@ function BatchPanel({ ops, actor }: { ops: AdminPanelProps["ops"]; actor: string
     for (const item of items) {
       grouped.set(item.key, [...(grouped.get(item.key) ?? []), item]);
     }
-    for (const [key, list] of grouped) {
-      ops.onUpdateUser(
+    setRunning(true);
+    try {
+      const results = await Promise.allSettled([...grouped].map(([key, list]) => Promise.resolve().then(() => ops.onUpdateUser(
         key,
-        (prev) =>
-          applyBatchToProfile(
-            prev,
-            list.map((l) => ({
-              description: l.description,
-              amount: l.amount,
-              type: kind === "interest" ? "credit" : "debit",
-              accountMatch: (a) =>
-                kind === "interest"
-                  ? a.category === "savings" || a.category === "investment"
-                  : a.category === "chequing",
-            })),
-            actor
-          ),
+        (prev) => applyBatchToProfile(prev, list.map((item) => ({
+          description: item.description,
+          amount: item.amount,
+          type: kind === "interest" ? "credit" : "debit",
+          accountId: item.accountId,
+          expectedBalance: item.balance,
+        })), actor),
         kind === "interest" ? "BATCH_INTEREST_POSTED" : "BATCH_FEES_POSTED",
         `${kind === "interest" ? "Interest" : "Monthly fees"} posted for ${list.length} account(s) — ${list[0]?.name ?? key}`,
         "warning"
-      );
+      ))));
+      const failed = results.filter((result) => result.status === "rejected").length;
+      if (failed) {
+        const message = `Batch incomplete: ${results.length - failed} client files confirmed, ${failed} not confirmed. Reload and reconcile before retrying.`;
+        setLastRun(message);
+        ops.notify(message);
+      } else {
+        setLastRun(`${kind === "interest" ? "Interest" : "Fees"} batch · ${items.length} entries · ${nowStamp()}`);
+        ops.notify(`${items.length} ${kind === "interest" ? "interest" : "fee"} entries posted.`);
+      }
+    } finally {
+      setRunning(false);
     }
-    setLastRun(`${kind === "interest" ? "Interest" : "Fees"} batch · ${items.length} entries · ${nowStamp()}`);
-    ops.notify(`${items.length} ${kind === "interest" ? "interest" : "fee"} entries posted.`);
   };
 
   const totalInterest = interestPreview.reduce((s, i) => s + i.amount, 0);
@@ -143,7 +148,7 @@ function BatchPanel({ ops, actor }: { ops: AdminPanelProps["ops"]; actor: string
           <div className="flex justify-between"><dt className="text-[#565656]">Accounts affected</dt><dd className="font-semibold tabular-nums">{interestPreview.length}</dd></div>
           <div className="flex justify-between"><dt className="text-[#565656]">Total interest to credit</dt><dd className="font-semibold tabular-nums text-[#017a33]">{formatMoney(totalInterest)}</dd></div>
         </dl>
-        <button type="button" disabled={!permitted} onClick={() => run("interest")} className="mt-3 w-full rounded-full bg-nbc-red py-2.5 text-[13px] font-semibold text-white transition hover:bg-nbc-red-dark disabled:opacity-40">
+        <button type="button" disabled={!permitted || running} onClick={() => { void run("interest"); }} className="mt-3 w-full rounded-full bg-nbc-red py-2.5 text-[13px] font-semibold text-white transition hover:bg-nbc-red-dark disabled:opacity-40">
           Post interest to all accounts
         </button>
       </div>
@@ -162,7 +167,7 @@ function BatchPanel({ ops, actor }: { ops: AdminPanelProps["ops"]; actor: string
           <div className="flex justify-between"><dt className="text-[#565656]">Accounts affected</dt><dd className="font-semibold tabular-nums">{feePreview.length}</dd></div>
           <div className="flex justify-between"><dt className="text-[#565656]">Total fees to debit</dt><dd className="font-semibold tabular-nums">{formatMoney(totalFees)}</dd></div>
         </dl>
-        <button type="button" disabled={!permitted} onClick={() => run("fees")} className="mt-3 w-full rounded-full border border-nbc-navy py-2.5 text-[13px] font-semibold text-nbc-navy transition hover:bg-nbc-navy hover:text-white disabled:opacity-40">
+        <button type="button" disabled={!permitted || running} onClick={() => { void run("fees"); }} className="mt-3 w-full rounded-full border border-nbc-navy py-2.5 text-[13px] font-semibold text-nbc-navy transition hover:bg-nbc-navy hover:text-white disabled:opacity-40">
           Post fees to all accounts
         </button>
       </div>

@@ -87,7 +87,7 @@ export default function AdminTransactions({ ops, selectedKey, onSelectKey }: Adm
           )
             continue;
         }
-        const acc = u.profile.accounts.find((a) => a.id === tx.accountId);
+        const acc = u.profile.accounts.find((a) => a.id === tx.accountId) ?? u.profile.closedAccounts?.find((c) => c.account.id === tx.accountId)?.account;
         out.push({
           userKey: u.key,
           userName: u.profile.fullName,
